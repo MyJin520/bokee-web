@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { createArticleComment, deleteArticleComment, listArticleComments } from '@/api/comment'
+import { uploadFiles } from '@/api/file'
 import { useUiStore } from '@/stores/ui'
 import { useUserStore } from '@/stores/user'
 import { formatNumber, initialOf } from '@/utils/format'
@@ -16,6 +17,10 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'update:count', value: number): void }>()
 
 const PAGE_SIZE = 20
+/** 单条评论最多 9 张图，与后端校验保持一致 */
+const MAX_IMAGES = 9
+const MAX_IMAGE_SIZE = 32 * 1024 * 1024
+const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 
 const route = useRoute()
 const router = useRouter()
@@ -33,8 +38,21 @@ const loadFailed = ref(false)
 const sort = ref<'hot' | 'new'>('hot')
 const content = ref('')
 const submitting = ref(false)
+/** 已上传成功的评论图片地址，提交时一起发送 */
+const images = ref<string[]>([])
+const uploading = ref(false)
+/** 拖拽进入的层级计数，避免子元素 dragenter/dragleave 造成遮罩闪烁 */
+let dragDepth = 0
+const dragging = ref(false)
 const replyTarget = ref<CommentItem | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
+const imageInputRef = ref<HTMLInputElement | null>(null)
+/** 图片阅览器：当前评论的图片列表与下标，null 表示关闭 */
+const viewer = ref<{ images: string[]; index: number } | null>(null)
+const viewerImage = computed(() => (viewer.value ? viewer.value.images[viewer.value.index] : ''))
+const viewerHasMultiple = computed(() => (viewer.value?.images.length ?? 0) > 1)
+const viewerIndex = computed(() => (viewer.value?.index ?? 0) + 1)
+const viewerTotal = computed(() => viewer.value?.images.length ?? 0)
 
 /** 已加载的评论条数（顶层评论 + 已带出的回复） */
 const loadedCount = computed(() =>
@@ -127,7 +145,142 @@ function clearReply() {
 
 function resetComposer() {
   content.value = ''
+  images.value = []
   clearReply()
+}
+
+function pickImages() {
+  if (images.value.length >= MAX_IMAGES) {
+    ui.toast(`最多上传 ${MAX_IMAGES} 张图片`)
+    return
+  }
+  imageInputRef.value?.click()
+}
+
+/** 选图、粘贴、拖拽统一走同一套校验与上传逻辑 */
+async function uploadImageFiles(selected: File[]) {
+  if (!selected.length) return
+
+  const remaining = MAX_IMAGES - images.value.length
+  if (remaining <= 0) {
+    ui.toast(`最多上传 ${MAX_IMAGES} 张图片`)
+    return
+  }
+  if (selected.length > remaining) {
+    ui.toast(`最多上传 ${MAX_IMAGES} 张图片，已只保留前 ${remaining} 张`)
+  }
+  const files = selected.slice(0, remaining)
+
+  for (const file of files) {
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      ui.toastError('仅支持 JPG / PNG / GIF / WebP 格式')
+      return
+    }
+    if (file.size > MAX_IMAGE_SIZE) {
+      ui.toastError('单张图片不能超过 32MB')
+      return
+    }
+  }
+
+  uploading.value = true
+  try {
+    const uploaded = await uploadFiles(files)
+    const urls = uploaded.map((item) => item.url).filter((url) => Boolean(url))
+    if (!urls.length) {
+      ui.toastError('图片上传失败，请稍后重试')
+      return
+    }
+    images.value = [...images.value, ...urls].slice(0, MAX_IMAGES)
+  } catch (error: unknown) {
+    ui.toastError(error instanceof Error ? error.message : '图片上传失败')
+  } finally {
+    uploading.value = false
+  }
+}
+
+/** 选图后立即上传，拿到地址并作出预览；上传失败的图片不进入列表 */
+function onImagesChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const selected = Array.from(input.files ?? [])
+  input.value = ''
+  uploadImageFiles(selected)
+}
+
+/** 粘贴：识别剪贴板里的图片文件并上传，纯文本粘贴不拦截 */
+function onPaste(event: ClipboardEvent) {
+  const items = Array.from(event.clipboardData?.items ?? [])
+  const files = items
+    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => file !== null)
+  if (!files.length) return
+  event.preventDefault()
+  uploadImageFiles(files)
+}
+
+function onDragEnter(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes('Files')) return
+  dragDepth += 1
+  dragging.value = true
+}
+
+function onDragOver(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes('Files')) return
+  event.dataTransfer.dropEffect = 'copy'
+}
+
+function onDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dragging.value = false
+}
+
+/** 拖拽释放：只接收图片文件，其他类型提示后忽略 */
+function onDrop(event: DragEvent) {
+  dragDepth = 0
+  dragging.value = false
+
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  if (!files.length) return
+  const imageFiles = files.filter((file) => file.type.startsWith('image/'))
+  if (!imageFiles.length) {
+    ui.toastError('仅支持拖入图片文件')
+    return
+  }
+  if (imageFiles.length < files.length) {
+    ui.toast('已忽略非图片文件')
+  }
+  uploadImageFiles(imageFiles)
+}
+
+function removeImage(index: number) {
+  images.value = images.value.filter((_, i) => i !== index)
+}
+
+/** 点击评论图片打开阅览器，按该条评论的图片顺序翻阅 */
+function openViewer(list: string[], index: number) {
+  if (!list.length) return
+  viewer.value = { images: [...list], index }
+}
+
+function closeViewer() {
+  viewer.value = null
+}
+
+function stepViewer(step: number) {
+  if (!viewer.value) return
+  const total = viewer.value.images.length
+  viewer.value.index = (viewer.value.index + step + total) % total
+}
+
+function onViewerKey(event: KeyboardEvent) {
+  if (!viewer.value) return
+  if (event.key === 'Escape') {
+    closeViewer()
+  } else if (event.key === 'ArrowLeft') {
+    stepViewer(-1)
+  } else if (event.key === 'ArrowRight') {
+    stepViewer(1)
+  }
 }
 
 /** 判断当前用户能否删除：评论人本人或文章作者（与后端权限一致） */
@@ -156,7 +309,7 @@ function insertComment(item: CommentItem) {
 
 async function submit() {
   const text = content.value.trim()
-  if (!text || submitting.value) return
+  if ((!text && !images.value.length) || submitting.value || uploading.value) return
   if (!requireLogin()) return
 
   submitting.value = true
@@ -166,6 +319,7 @@ async function submit() {
       articleId: props.articleId,
       content: text,
       parentId: target?.id ?? 0,
+      images: images.value,
     })
     insertComment(created)
     resetComposer()
@@ -206,6 +360,22 @@ async function handleDelete(item: CommentItem, root?: CommentItem) {
 
 watch(sort, () => load(true))
 
+// 阅览器打开时锁定页面滚动，并支持 Esc / ← / → 快捷键
+watch(viewer, (value) => {
+  if (value) {
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', onViewerKey)
+  } else {
+    document.body.style.overflow = ''
+    window.removeEventListener('keydown', onViewerKey)
+  }
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onViewerKey)
+  document.body.style.overflow = ''
+})
+
 watch(
   () => props.articleId,
   () => {
@@ -242,10 +412,25 @@ onMounted(() => load(true))
           <img v-if="userStore.userInfo?.avatar" :src="userStore.userInfo.avatar" alt="我的头像" />
           <template v-else>{{ initialOf(userStore.userName || '我') }}</template>
         </span>
-        <div class="composer-body">
+        <div
+          class="composer-body"
+          :class="{ dragging }"
+          @dragenter.prevent="onDragEnter"
+          @dragover.prevent="onDragOver"
+          @dragleave.prevent="onDragLeave"
+          @drop.prevent="onDrop"
+        >
+          <div v-if="dragging" class="drop-mask">松开鼠标，上传图片</div>
           <div v-if="replyTarget" class="reply-tip">
             正在回复 {{ replyTarget.user?.name || '这条评论' }}
             <button type="button" @click="clearReply">取消</button>
+          </div>
+          <div v-if="images.length || uploading" class="image-preview">
+            <div v-for="(src, index) in images" :key="src" class="image-thumb">
+              <img :src="src" alt="待发送图片" />
+              <button type="button" class="image-remove" @click="removeImage(index)">×</button>
+            </div>
+            <div v-if="uploading" class="image-thumb uploading-thumb">上传中…</div>
           </div>
           <textarea
             ref="textareaRef"
@@ -253,22 +438,44 @@ onMounted(() => load(true))
             :placeholder="
               replyTarget
                 ? `回复 ${replyTarget.user?.name || '这条评论'}…`
-                : '说说你的想法，作者会看到这条评论…'
+                : '说说你的想法，可以配图一起发送…'
             "
             maxlength="1000"
             rows="3"
+            @paste="onPaste"
           ></textarea>
           <div class="composer-foot">
-            <span class="hint">{{ content.length }}/1000 · 友善交流，评论内容公开可见</span>
+            <div class="composer-tools">
+              <button
+                class="image-btn"
+                type="button"
+                :disabled="uploading || images.length >= MAX_IMAGES"
+                @click="pickImages"
+              >
+                ＋ 图片
+              </button>
+              <span class="hint">
+                {{ content.length }}/1000 · {{ images.length }}/{{ MAX_IMAGES }} 图 · 支持
+                JPG/PNG/GIF/WebP
+              </span>
+            </div>
             <button
               class="btn btn-coral btn-sm"
               type="button"
-              :disabled="!content.trim() || submitting"
+              :disabled="(!content.trim() && !images.length) || submitting || uploading"
               @click="submit"
             >
               {{ submitting ? '发布中…' : replyTarget ? '发布回复' : '发布评论' }}
             </button>
           </div>
+          <input
+            ref="imageInputRef"
+            type="file"
+            accept="image/jpeg,image/png,image/gif,image/webp"
+            multiple
+            hidden
+            @change="onImagesChange"
+          />
         </div>
       </div>
     </template>
@@ -301,17 +508,20 @@ onMounted(() => load(true))
             <span v-if="item.isAuthor" class="badge-author">作者</span>
             <span class="c-time">{{ timeLabel(item.createdAt) }}</span>
           </div>
-          <p class="comment-text">
+          <p v-if="item.content" class="comment-text">
             <span v-if="item.replyToUser" class="reply-to">回复 @{{ item.replyToUser.name }}：</span>{{ item.content }}
           </p>
           <div v-if="item.images?.length" class="comment-images">
-            <img
+            <button
               v-for="(src, index) in item.images"
               :key="index"
-              :src="src"
-              alt="评论图片"
-              loading="lazy"
-            />
+              class="comment-image"
+              type="button"
+              title="查看大图"
+              @click="openViewer(item.images, index)"
+            >
+              <img :src="src" alt="评论图片" loading="lazy" />
+            </button>
           </div>
           <div v-if="isLoggedIn" class="comment-acts">
             <button type="button" @click="startReply(item)">回复</button>
@@ -330,17 +540,20 @@ onMounted(() => load(true))
                   <span v-if="reply.isAuthor" class="badge-author">作者</span>
                   <span class="c-time">{{ timeLabel(reply.createdAt) }}</span>
                 </div>
-                <p class="comment-text">
+                <p v-if="reply.content" class="comment-text">
                   <span v-if="reply.replyToUser" class="reply-to">回复 @{{ reply.replyToUser.name }}：</span>{{ reply.content }}
                 </p>
                 <div v-if="reply.images?.length" class="comment-images">
-                  <img
+                  <button
                     v-for="(src, index) in reply.images"
                     :key="index"
-                    :src="src"
-                    alt="评论图片"
-                    loading="lazy"
-                  />
+                    class="comment-image"
+                    type="button"
+                    title="查看大图"
+                    @click="openViewer(reply.images, index)"
+                  >
+                    <img :src="src" alt="评论图片" loading="lazy" />
+                  </button>
                 </div>
                 <div v-if="isLoggedIn" class="comment-acts">
                   <button type="button" @click="startReply(reply)">回复</button>
@@ -365,6 +578,32 @@ onMounted(() => load(true))
       </button>
     </template>
   </section>
+
+  <Teleport to="body">
+    <div v-if="viewer" class="image-viewer" @click.self="closeViewer">
+      <button class="viewer-close" type="button" aria-label="关闭" @click="closeViewer">×</button>
+      <button
+        v-if="viewerHasMultiple"
+        class="viewer-nav prev"
+        type="button"
+        aria-label="上一张"
+        @click.stop="stepViewer(-1)"
+      >
+        ‹
+      </button>
+      <img class="viewer-image" :src="viewerImage" alt="评论图片" />
+      <button
+        v-if="viewerHasMultiple"
+        class="viewer-nav next"
+        type="button"
+        aria-label="下一张"
+        @click.stop="stepViewer(1)"
+      >
+        ›
+      </button>
+      <p v-if="viewerHasMultiple" class="viewer-count">{{ viewerIndex }} / {{ viewerTotal }}</p>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -479,6 +718,29 @@ onMounted(() => load(true))
   text-decoration: underline;
 }
 
+.composer-body {
+  position: relative;
+}
+
+.composer-body.dragging textarea {
+  border-color: var(--coral);
+  background: var(--coral-tint);
+}
+
+.drop-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--coral);
+  background: rgba(251, 250, 247, 0.92);
+  color: var(--coral-dark);
+  font-size: 12px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
 .composer-body textarea {
   width: 100%;
   min-height: 78px;
@@ -512,6 +774,81 @@ onMounted(() => load(true))
   color: var(--muted);
   font-size: 10.5px;
   line-height: 1.6;
+}
+
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.image-btn {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.image-btn:hover:not(:disabled) {
+  border-color: var(--coral);
+  color: var(--coral-dark);
+}
+
+.image-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.image-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.image-thumb {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.image-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.image-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  background: rgba(24, 34, 31, 0.72);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.image-remove:hover {
+  background: var(--coral-dark);
+}
+
+.uploading-thumb {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 10px;
 }
 
 .comments-state {
@@ -598,6 +935,100 @@ onMounted(() => load(true))
   object-fit: cover;
 }
 
+.comment-image {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+  line-height: 0;
+}
+
+.comment-image:hover img {
+  border-color: var(--coral);
+}
+
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 48px 56px;
+  background: rgba(12, 18, 15, 0.9);
+}
+
+.viewer-image {
+  max-width: min(1200px, 92vw);
+  max-height: 86vh;
+  object-fit: contain;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+}
+
+.viewer-close {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 26px;
+  line-height: 1;
+}
+
+.viewer-close:hover {
+  color: var(--coral);
+}
+
+.viewer-nav {
+  position: absolute;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  transform: translateY(-50%);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 24px;
+  line-height: 1;
+}
+
+.viewer-nav:hover {
+  background: var(--coral);
+}
+
+.viewer-nav.prev {
+  left: 18px;
+}
+
+.viewer-nav.next {
+  right: 18px;
+}
+
+.viewer-count {
+  position: absolute;
+  bottom: 22px;
+  margin: 0;
+  color: #cfd8d3;
+  font-family: 'DM Mono', monospace;
+  font-size: 12px;
+}
+
+@media (max-width: 600px) {
+  .image-viewer {
+    padding: 60px 16px;
+  }
+
+  .viewer-nav {
+    width: 36px;
+    height: 36px;
+  }
+}
+
 .comment-acts {
   display: flex;
   align-items: center;
@@ -671,6 +1102,10 @@ onMounted(() => load(true))
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
+  }
+
+  .composer-tools {
+    flex-wrap: wrap;
   }
 
   .login-tip {

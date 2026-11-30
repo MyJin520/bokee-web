@@ -26,11 +26,14 @@ export function createArticleComment(data: {
   articleId: number
   content: string
   parentId?: number
+  /** 已上传图片的地址列表，支持图文一起发送 */
+  images?: string[]
 }) {
   return http.post<CommentItem>('/pri/article_comment/create', {
     articleId: data.articleId,
     parentId: data.parentId ?? 0,
     content: data.content,
+    images: data.images ?? [],
   })
 }
 
