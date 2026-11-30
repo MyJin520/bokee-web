@@ -187,3 +187,33 @@ export interface FeedbackSummary {
   byType: FeedbackCountItem[]
   byStatus: FeedbackCountItem[]
 }
+
+/** ============ 文章评论 ============ */
+
+/** 评论者 / 被回复者公开信息 */
+export interface CommentUser {
+  id: number
+  name: string
+  avatar: string
+}
+
+/** 一条文章评论：parentId 为 0 时是直接评论文章，否则是对某条评论的回复 */
+export interface CommentItem {
+  id: number
+  articleId: number
+  /** 所属顶层评论 ID，顶层评论自身为 0 */
+  rootId: number
+  parentId: number
+  replyToUserId: number
+  /** 被回复的用户，仅回复时有值 */
+  replyToUser: CommentUser | null
+  content: string
+  images: string[]
+  likeCount: number
+  /** 评论人是否为文章作者，用于展示「作者」标识 */
+  isAuthor: boolean
+  user: CommentUser | null
+  createdAt: string
+  /** 一级回复，由后端聚合返回 */
+  replies: CommentItem[]
+}

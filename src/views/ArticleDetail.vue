@@ -5,6 +5,7 @@ import { getArticleInfo, deleteArticle, getUserArticleList } from '@/api/article
 import { useUserStore } from '@/stores/user'
 import { useUiStore } from '@/stores/ui'
 import { useReactions } from '@/composables/useReactions'
+import CommentSection from '@/components/CommentSection.vue'
 import { renderMarkdown } from '@/utils/markdown'
 import { formatDate, formatShortDate, formatNumber, initialOf } from '@/utils/format'
 import type { ArticleInfo, ArticleListItem } from '@/types'
@@ -24,6 +25,8 @@ const authorArticles = ref<ArticleListItem[]>([])
 const authorArticlesLoading = ref(false)
 const coverFailed = ref(false)
 const reacting = ref(false)
+/** 评论数，评论区加载完成后回填；null 表示尚未拿到 */
+const commentCount = ref<number | null>(null)
 
 const isOwner = computed(
   () => Boolean(article.value) && userStore.userInfo?.id === article.value?.userId,
@@ -63,6 +66,7 @@ async function fetchArticle(id: number) {
   loading.value = true
   notFound.value = false
   coverFailed.value = false
+  commentCount.value = null
   try {
     article.value = await getArticleInfo(id)
     // 同步当前用户的点赞/收藏/关注状态（已加载则跳过）
@@ -122,6 +126,11 @@ async function onFollow() {
 
 function goToEdit() {
   if (article.value) router.push(`/articles/${article.value.id}/edit`)
+}
+
+/** 评论区加载完成或评论数变化时同步头部展示 */
+function onCommentCount(count: number) {
+  commentCount.value = count
 }
 
 async function handleDelete() {
@@ -188,6 +197,10 @@ onBeforeRouteUpdate((to) => {
               <span>喜欢 {{ formatNumber(article.likeCount) }}</span>
               <span class="meta-dot">·</span>
               <span>收藏 {{ formatNumber(article.favoriteCount) }}</span>
+              <template v-if="commentCount !== null">
+                <span class="meta-dot">·</span>
+                <span>评论 {{ formatNumber(commentCount) }}</span>
+              </template>
             </div>
           </header>
 
@@ -222,6 +235,12 @@ onBeforeRouteUpdate((to) => {
             <button class="btn btn-outline btn-sm" type="button" @click="goToEdit">编辑文章</button>
             <button class="btn btn-danger-outline btn-sm" type="button" @click="handleDelete">删除文章</button>
           </div>
+
+          <CommentSection
+            :article-id="article.id"
+            :author-id="article.userId"
+            @update:count="onCommentCount"
+          />
         </article>
 
         <aside class="detail-sidebar">
