@@ -18,17 +18,7 @@
   --shadow-sm: 0 4px 14px rgba(29, 39, 34, 0.06);
   --max: 1220px;
 
-  --color-white: var(--surface);
-  --color-bg: var(--paper);
-  --color-text: var(--ink);
-  --color-text-light: var(--muted);
-  --color-border: var(--line);
-  --color-primary: var(--coral);
-  --color-primary-hover: var(--coral-dark);
   --color-danger: #b94e4e;
-  --radius-sm: 0;
-  --radius-md: 0;
-  --radius-lg: 0;
 }
 
 * {
@@ -86,8 +76,7 @@ h3 {
   font-family: 'DM Mono', ui-monospace, 'SF Mono', Consolas, monospace;
 }
 
-.eyebrow,
-.kicker {
+.eyebrow {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -172,17 +161,6 @@ h3 {
 .btn-danger-outline:hover:not(:disabled) {
   background: var(--color-danger);
   color: #fff;
-}
-
-.btn-ghost {
-  padding: 8px 10px;
-  background: transparent;
-  color: var(--muted);
-}
-
-.btn-ghost:hover:not(:disabled) {
-  background: transparent;
-  color: var(--ink);
 }
 
 .btn-block {

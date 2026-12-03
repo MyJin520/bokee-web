@@ -6,7 +6,7 @@ import { uploadFiles } from '@/api/file'
 import { useUiStore } from '@/stores/ui'
 import { useUserStore } from '@/stores/user'
 import { formatNumber, initialOf } from '@/utils/format'
-import type { CommentItem } from '@/types'
+import type { CommentItem, CommentThread } from '@/types'
 
 const props = defineProps<{
   articleId: number
@@ -27,7 +27,8 @@ const router = useRouter()
 const ui = useUiStore()
 const userStore = useUserStore()
 
-const comments = ref<CommentItem[]>([])
+const comments = ref<CommentThread[]>([])
+/** 后端口径：顶级评论条数，不含回复 */
 const total = ref(0)
 /** 最近一页返回的顶层评论条数，用于判断是否还有下一页 */
 const lastBatchSize = ref(0)
@@ -35,7 +36,6 @@ const page = ref(1)
 const loading = ref(true)
 const loadingMore = ref(false)
 const loadFailed = ref(false)
-const sort = ref<'hot' | 'new'>('hot')
 const content = ref('')
 const submitting = ref(false)
 /** 已上传成功的评论图片地址，提交时一起发送 */
@@ -54,12 +54,9 @@ const viewerHasMultiple = computed(() => (viewer.value?.images.length ?? 0) > 1)
 const viewerIndex = computed(() => (viewer.value?.index ?? 0) + 1)
 const viewerTotal = computed(() => viewer.value?.images.length ?? 0)
 
-/** 已加载的评论条数（顶层评论 + 已带出的回复） */
-const loadedCount = computed(() =>
-  comments.value.reduce((sum, root) => sum + 1 + (root.replies?.length ?? 0), 0),
-)
+/** 已加载的顶层评论条数 / 还剩多少条未加载 */
 const hasMore = computed(() => lastBatchSize.value >= PAGE_SIZE)
-const remainingCount = computed(() => Math.max(0, total.value - loadedCount.value))
+const remainingCount = computed(() => Math.max(0, total.value - comments.value.length))
 const isLoggedIn = computed(() => userStore.isLoggedIn)
 
 /** 相对时间：刚刚 / N 分钟前 / N 小时前 / 昨天 / N 天前，超过 30 天显示日期 */
@@ -91,7 +88,6 @@ async function load(reset = true) {
       articleId: props.articleId,
       page: page.value,
       pageSize: PAGE_SIZE,
-      sort: sort.value,
     })
     if (reset) {
       comments.value = res.list
@@ -283,26 +279,28 @@ function onViewerKey(event: KeyboardEvent) {
   }
 }
 
-/** 判断当前用户能否删除：评论人本人或文章作者（与后端权限一致） */
+/** 判断当前用户能否删除：超管、评论人本人或文章作者（与后端权限一致） */
 function canDelete(item: CommentItem): boolean {
   const me = userStore.userInfo?.id
   if (!me || item.id <= 0) return false
-  return me === item.user?.id || me === props.authorId
+  return userStore.isAdmin || me === item.userId || me === props.authorId
 }
 
+/** 发表成功后把新评论并入本地列表：回复挂到对应顶层评论下，顶级评论置顶 */
 function insertComment(item: CommentItem) {
-  if (item.parentId) {
-    const root = comments.value.find(
-      (comment) => comment.id === item.parentId || comment.id === item.rootId,
-    )
+  // 回复：parentId 非 0，rootId 指向所属顶层评论
+  if (item.rootId && item.rootId !== item.id) {
+    const root = comments.value.find((thread) => thread.id === item.rootId)
     if (root) {
-      root.replies = [...(root.replies ?? []), item]
-      total.value += 1
-      emit('update:count', total.value)
+      // 后端口径：回复不影响顶级评论数
+      root.replies.push(item)
       return
     }
+    // 找不到所属评论（例如父评论刚被删除），回源刷新保证数据一致
+    load(true)
+    return
   }
-  comments.value.unshift(item)
+  comments.value.unshift({ ...item, replies: [] })
   total.value += 1
   emit('update:count', total.value)
 }
@@ -314,16 +312,32 @@ async function submit() {
 
   submitting.value = true
   const target = replyTarget.value
+  const me = userStore.userInfo
   try {
+    // 后端只返回 commentId / rootId，评论主体由前端按提交内容就地拼装
     const created = await createArticleComment({
       articleId: props.articleId,
       content: text,
       parentId: target?.id ?? 0,
       images: images.value,
     })
-    insertComment(created)
+    const item: CommentItem = {
+      id: created.commentId,
+      articleId: props.articleId,
+      userId: me?.id ?? 0,
+      rootId: created.rootId,
+      parentId: target?.id ?? 0,
+      replyToUserId: target?.userId ?? 0,
+      replyToUser: target?.user ?? null,
+      content: text,
+      images: [...images.value],
+      likeCount: 0,
+      user: { id: me?.id ?? 0, name: me?.name ?? '我', avatar: me?.avatar ?? '' },
+      createdAt: new Date().toISOString(),
+    }
+    insertComment(item)
     resetComposer()
-    ui.toast('评论已发布')
+    ui.toast(target ? '回复已发布' : '评论已发布')
   } catch (error: unknown) {
     ui.toastError(error instanceof Error ? error.message : '评论发布失败，请稍后重试')
   } finally {
@@ -331,10 +345,18 @@ async function submit() {
   }
 }
 
-async function handleDelete(item: CommentItem, root?: CommentItem) {
+async function handleDelete(item: CommentItem, thread?: CommentThread) {
+  // thread 有值表示删的是该顶层评论下的回复，否则删的是顶层评论
+  const isRoot = !thread
+  const replyCount = thread
+    ? thread.replies.length
+    : (comments.value.find((comment) => comment.id === item.id)?.replies.length ?? 0)
   const ok = await ui.confirm({
     title: '删除评论',
-    message: '确定要删除这条评论吗？删除后不可恢复。',
+    message:
+      isRoot && replyCount > 0
+        ? `确定要删除这条评论吗？该评论下的 ${replyCount} 条回复将随之不再展示。`
+        : '确定要删除这条评论吗？删除后不可恢复。',
     confirmText: '确认删除',
     danger: true,
   })
@@ -342,23 +364,21 @@ async function handleDelete(item: CommentItem, root?: CommentItem) {
 
   try {
     await deleteArticleComment(item.id)
-    if (root) {
-      root.replies = (root.replies ?? []).filter((reply) => reply.id !== item.id)
-      total.value = Math.max(0, total.value - 1)
-    } else {
-      const removed = comments.value.find((comment) => comment.id === item.id)
-      comments.value = comments.value.filter((comment) => comment.id !== item.id)
-      // 顶层评论删除时其下回复一并删除
-      total.value = Math.max(0, total.value - 1 - (removed?.replies?.length ?? 0))
+    if (thread) {
+      // 删除的是回复：后端只删这一条，其余回复保留
+      thread.replies = thread.replies.filter((reply) => reply.id !== item.id)
+      ui.toast('评论已删除')
+      return
     }
+    // 删除的是顶层评论：后端不级联删除，但其回复失去入口，列表不再返回，这里整体移除
+    comments.value = comments.value.filter((comment) => comment.id !== item.id)
+    total.value = Math.max(0, total.value - 1)
     emit('update:count', total.value)
-    ui.toast('评论已删除')
+    ui.toast(replyCount > 0 ? '评论已删除，其下的回复不再展示' : '评论已删除')
   } catch (error: unknown) {
     ui.toastError(error instanceof Error ? error.message : '删除失败，请稍后重试')
   }
 }
-
-watch(sort, () => load(true))
 
 // 阅览器打开时锁定页面滚动，并支持 Esc / ← / → 快捷键
 watch(viewer, (value) => {
@@ -391,14 +411,6 @@ onMounted(() => load(true))
   <section class="comments">
     <div class="comments-head">
       <h2>评论<span>{{ formatNumber(total) }}</span></h2>
-      <div class="comment-tools">
-        <button :class="['chip', { active: sort === 'hot' }]" type="button" @click="sort = 'hot'">
-          最热
-        </button>
-        <button :class="['chip', { active: sort === 'new' }]" type="button" @click="sort = 'new'">
-          最新
-        </button>
-      </div>
     </div>
 
     <div v-if="!isLoggedIn" class="login-tip">
@@ -505,7 +517,7 @@ onMounted(() => load(true))
         <div class="comment-main">
           <div class="comment-head">
             <span class="c-name">{{ item.user?.name || '匿名用户' }}</span>
-            <span v-if="item.isAuthor" class="badge-author">作者</span>
+            <span v-if="item.userId === authorId" class="badge-author">作者</span>
             <span class="c-time">{{ timeLabel(item.createdAt) }}</span>
           </div>
           <p v-if="item.content" class="comment-text">
@@ -537,7 +549,7 @@ onMounted(() => load(true))
               <div class="comment-main">
                 <div class="comment-head">
                   <span class="c-name">{{ reply.user?.name || '匿名用户' }}</span>
-                  <span v-if="reply.isAuthor" class="badge-author">作者</span>
+                  <span v-if="reply.userId === authorId" class="badge-author">作者</span>
                   <span class="c-time">{{ timeLabel(reply.createdAt) }}</span>
                 </div>
                 <p v-if="reply.content" class="comment-text">
@@ -574,7 +586,7 @@ onMounted(() => load(true))
         :disabled="loadingMore"
         @click="loadMore"
       >
-        {{ loadingMore ? '加载中…' : `查看其余 ${remainingCount} 条评论 ↓` }}
+        {{ loadingMore ? '加载中…' : `查看其余 ${remainingCount} 条讨论 ↓` }}
       </button>
     </template>
   </section>
@@ -632,17 +644,6 @@ onMounted(() => load(true))
   color: var(--coral-dark);
   font-family: 'DM Mono', monospace;
   font-size: 16px;
-}
-
-.comment-tools {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.comment-tools .chip {
-  padding: 5px 10px;
-  font-size: 10px;
 }
 
 .login-tip {

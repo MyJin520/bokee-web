@@ -1,10 +1,3 @@
-/** 通用 API 响应结构 */
-export interface ApiResponse<T = unknown> {
-  code: number
-  data: T
-  msg: string
-}
-
 /** 分页数据结构 */
 export interface PageData<T> {
   list: T[]
@@ -201,19 +194,30 @@ export interface CommentUser {
 export interface CommentItem {
   id: number
   articleId: number
-  /** 所属顶层评论 ID，顶层评论自身为 0 */
+  /** 评论人 ID，用于判断「作者」标识与删除权限 */
+  userId: number
+  /** 所属顶层评论 ID，顶级评论自身为 0 */
   rootId: number
   parentId: number
   replyToUserId: number
-  /** 被回复的用户，仅回复时有值 */
+  /** 被回复的用户，仅回复时返回 */
   replyToUser: CommentUser | null
   content: string
   images: string[]
+  /** 后端预留给点赞的字段，当前没有点赞接口 */
   likeCount: number
-  /** 评论人是否为文章作者，用于展示「作者」标识 */
-  isAuthor: boolean
-  user: CommentUser | null
+  user: CommentUser
   createdAt: string
-  /** 一级回复，由后端聚合返回 */
+}
+
+/** 评论列表项：一条顶层评论 + 其后端聚合返回的回复 */
+export interface CommentThread extends CommentItem {
   replies: CommentItem[]
+}
+
+/** 发表评论的返回：只回传新评论 ID 与其所属顶层评论 ID */
+export interface CommentCreateResult {
+  commentId: number
+  /** 0 表示这是一条新的顶层评论 */
+  rootId: number
 }
