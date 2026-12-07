@@ -204,7 +204,7 @@ export interface CommentItem {
   replyToUser: CommentUser | null
   content: string
   images: string[]
-  /** 后端预留给点赞的字段，当前没有点赞接口 */
+  /** 评论点赞数，由后端 Redis 计数维护 */
   likeCount: number
   user: CommentUser
   createdAt: string
@@ -220,4 +220,9 @@ export interface CommentCreateResult {
   commentId: number
   /** 0 表示这是一条新的顶层评论 */
   rootId: number
+}
+
+/** 点赞 / 取消点赞的返回：该评论最新的点赞总数 */
+export interface CommentLikeResult {
+  likeCount: number
 }

@@ -1,5 +1,5 @@
 import { http } from './request'
-import type { CommentCreateResult, CommentThread, PageData } from '@/types'
+import type { CommentCreateResult, CommentLikeResult, CommentThread, PageData } from '@/types'
 
 /**
  * 文章评论 API
@@ -41,4 +41,15 @@ export function createArticleComment(data: {
 /** 删除评论（超管、评论人本人或文章作者可删，后端只删这一条，回复不级联删除） */
 export function deleteArticleComment(id: number) {
   return http.delete<string>('/pri/article_comment/delete', { id })
+}
+
+/**
+ * 点赞 / 取消点赞评论（需登录，身份由后端从 token 读取）
+ * 后端按「同一个人重复点赞只算一次」处理，返回该评论最新的点赞总数
+ */
+export function likeArticleComment(data: { commentId: number; action: 'like' | 'unlike' }) {
+  return http.post<CommentLikeResult>('/pri/article_comment/like', {
+    commentId: data.commentId,
+    action: data.action,
+  })
 }

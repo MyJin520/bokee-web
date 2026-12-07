@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { createArticleComment, deleteArticleComment, listArticleComments } from '@/api/comment'
+import {
+  createArticleComment,
+  deleteArticleComment,
+  likeArticleComment,
+  listArticleComments,
+} from '@/api/comment'
 import { uploadFiles } from '@/api/file'
 import { useUiStore } from '@/stores/ui'
 import { useUserStore } from '@/stores/user'
@@ -46,6 +51,8 @@ let dragDepth = 0
 const dragging = ref(false)
 const replyTarget = ref<CommentItem | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
+/** 底部浮层回复栏的输入框：回复时用它，避免把页面滚回顶部 */
+const replyTextareaRef = ref<HTMLTextAreaElement | null>(null)
 const imageInputRef = ref<HTMLInputElement | null>(null)
 /** 图片阅览器：当前评论的图片列表与下标，null 表示关闭 */
 const viewer = ref<{ images: string[]; index: number } | null>(null)
@@ -58,6 +65,15 @@ const viewerTotal = computed(() => viewer.value?.images.length ?? 0)
 const hasMore = computed(() => lastBatchSize.value >= PAGE_SIZE)
 const remainingCount = computed(() => Math.max(0, total.value - comments.value.length))
 const isLoggedIn = computed(() => userStore.isLoggedIn)
+
+/** 本地点赞态：列表接口不返回「我是否点过」，这里按当前会话记录已点赞的评论 ID */
+const likedIds = ref(new Set<number>())
+/** 正在请求点赞的评论 ID，避免连点造成重复提交 */
+const likePending = ref(new Set<number>())
+/** 已展开全部回复的顶层评论 ID：默认只露前两条，其余折叠 */
+const expandedThreads = ref(new Set<number>())
+/** 折叠状态下每条顶层评论最多展示的回复条数 */
+const PREVIEW_REPLIES = 2
 
 /** 相对时间：刚刚 / N 分钟前 / N 小时前 / 昨天 / N 天前，超过 30 天显示日期 */
 function timeLabel(value: string): string {
@@ -122,17 +138,82 @@ async function loadMore() {
   await load(false)
 }
 
-function requireLogin(): boolean {
+function requireLogin(tip = '请先登录后再评论'): boolean {
   if (userStore.isLoggedIn) return true
-  ui.toast('请先登录后再评论')
+  ui.toast(tip)
   router.push({ path: '/login', query: { redirect: route.fullPath } })
   return false
 }
 
-function startReply(item: CommentItem) {
+/** 当前会话内是否已点赞该评论 */
+function isLiked(id: number): boolean {
+  return likedIds.value.has(id)
+}
+
+/** 点赞 / 取消点赞：点赞数以接口返回为准，本地只维护「我点过没有」 */
+async function toggleLike(item: CommentItem) {
+  if (!requireLogin('请先登录后再点赞')) return
+  if (likePending.value.has(item.id)) return
+
+  const action = isLiked(item.id) ? 'unlike' : 'like'
+  likePending.value.add(item.id)
+  try {
+    const res = await likeArticleComment({ commentId: item.id, action })
+    item.likeCount = res.likeCount
+    if (action === 'like') {
+      likedIds.value.add(item.id)
+    } else {
+      likedIds.value.delete(item.id)
+    }
+  } catch (error: unknown) {
+    ui.toastError(error instanceof Error ? error.message : '操作失败，请稍后重试')
+  } finally {
+    likePending.value.delete(item.id)
+  }
+}
+
+/** 默认只露前两条回复，其余折叠成「展开 N 条回复」 */
+function visibleReplies(thread: CommentThread): CommentItem[] {
+  if (expandedThreads.value.has(thread.id) || thread.replies.length <= PREVIEW_REPLIES) {
+    return thread.replies
+  }
+  return thread.replies.slice(0, PREVIEW_REPLIES)
+}
+
+function toggleReplies(id: number) {
+  if (expandedThreads.value.has(id)) {
+    expandedThreads.value.delete(id)
+  } else {
+    expandedThreads.value.add(id)
+  }
+}
+
+async function startReply(item: CommentItem) {
   if (!requireLogin()) return
   replyTarget.value = item
-  textareaRef.value?.focus()
+  await nextTick()
+  // 被回复的评论滚到视口中间，浮层升起后也保证上下文可见
+  const el = document.querySelector(`[data-cid="${item.id}"]`)
+  el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  // preventScroll：光标落进浮层输入框时不要再触发滚动，否则会把刚定位好的评论顶走
+  ;(replyTextareaRef.value ?? textareaRef.value)?.focus({ preventScroll: true })
+}
+
+/**
+ * 点击评论正文即可回复，不必非要点「回复」按钮。
+ * 需要排除三类情况：交互元素自身、正在划选文字、游客（游客只提示不跳转）。
+ */
+function onCommentClick(event: MouseEvent, item: CommentItem) {
+  const target = event.target as HTMLElement | null
+  if (!target) return
+  // 按钮 / 链接 / 输入框 / 图片预览有自己的行为，交给它们自己处理
+  if (target.closest('button, a, input, textarea')) return
+  // 用户是在选文字，不是在回复
+  if (window.getSelection()?.toString().trim()) return
+  if (!userStore.isLoggedIn) return
+  // 回复区嵌在顶层评论里，不阻断会冒泡上去把目标覆盖成根评论
+  event.stopPropagation()
+  startReply(item)
 }
 
 function clearReply() {
@@ -294,6 +375,8 @@ function insertComment(item: CommentItem) {
     if (root) {
       // 后端口径：回复不影响顶级评论数
       root.replies.push(item)
+      // 新回复落在折叠区里会看不见，顺手展开这条评论的回复
+      expandedThreads.value.add(root.id)
       return
     }
     // 找不到所属评论（例如父评论刚被删除），回源刷新保证数据一致
@@ -408,89 +491,81 @@ onMounted(() => load(true))
 </script>
 
 <template>
-  <section class="comments">
-    <div class="comments-head">
-      <h2>评论<span>{{ formatNumber(total) }}</span></h2>
-    </div>
+  <section class="comments" :class="{ 'has-reply-bar': replyTarget }">
+    <header class="comments-head">
+      <h2>评论</h2>
+      <span class="comments-count">共 {{ formatNumber(total) }} 条</span>
+    </header>
 
     <div v-if="!isLoggedIn" class="login-tip">
-      <p>登录后即可参与讨论，和作者、读者聊聊这篇内容。</p>
-      <button class="btn btn-coral btn-sm" type="button" @click="requireLogin">去登录</button>
+      <p>登录后参与讨论，和作者、读者聊聊这篇内容。</p>
+      <button class="btn btn-coral btn-sm" type="button" @click="requireLogin()">去登录</button>
     </div>
 
-    <template v-else>
-      <div class="composer">
-        <span class="avatar">
-          <img v-if="userStore.userInfo?.avatar" :src="userStore.userInfo.avatar" alt="我的头像" />
-          <template v-else>{{ initialOf(userStore.userName || '我') }}</template>
-        </span>
-        <div
-          class="composer-body"
-          :class="{ dragging }"
-          @dragenter.prevent="onDragEnter"
-          @dragover.prevent="onDragOver"
-          @dragleave.prevent="onDragLeave"
-          @drop.prevent="onDrop"
-        >
-          <div v-if="dragging" class="drop-mask">松开鼠标，上传图片</div>
-          <div v-if="replyTarget" class="reply-tip">
-            正在回复 {{ replyTarget.user?.name || '这条评论' }}
-            <button type="button" @click="clearReply">取消</button>
+    <div v-else-if="!replyTarget" class="composer">
+      <span class="avatar">
+        <img v-if="userStore.userInfo?.avatar" :src="userStore.userInfo.avatar" alt="我的头像" />
+        <template v-else>{{ initialOf(userStore.userName || '我') }}</template>
+      </span>
+
+      <div
+        class="composer-box"
+        :class="{ dragging }"
+        @dragenter.prevent="onDragEnter"
+        @dragover.prevent="onDragOver"
+        @dragleave.prevent="onDragLeave"
+        @drop.prevent="onDrop"
+      >
+        <div v-if="dragging" class="drop-mask">松开鼠标，上传图片</div>
+
+        <div v-if="images.length || uploading" class="image-preview">
+          <div v-for="(src, index) in images" :key="src" class="image-thumb">
+            <img :src="src" alt="待发送图片" />
+            <button type="button" class="image-remove" @click="removeImage(index)">×</button>
           </div>
-          <div v-if="images.length || uploading" class="image-preview">
-            <div v-for="(src, index) in images" :key="src" class="image-thumb">
-              <img :src="src" alt="待发送图片" />
-              <button type="button" class="image-remove" @click="removeImage(index)">×</button>
-            </div>
-            <div v-if="uploading" class="image-thumb uploading-thumb">上传中…</div>
-          </div>
-          <textarea
-            ref="textareaRef"
-            v-model="content"
-            :placeholder="
-              replyTarget
-                ? `回复 ${replyTarget.user?.name || '这条评论'}…`
-                : '说说你的想法，可以配图一起发送…'
-            "
-            maxlength="1000"
-            rows="3"
-            @paste="onPaste"
-          ></textarea>
-          <div class="composer-foot">
-            <div class="composer-tools">
-              <button
-                class="image-btn"
-                type="button"
-                :disabled="uploading || images.length >= MAX_IMAGES"
-                @click="pickImages"
-              >
-                ＋ 图片
-              </button>
-              <span class="hint">
-                {{ content.length }}/1000 · {{ images.length }}/{{ MAX_IMAGES }} 图 · 支持
-                JPG/PNG/GIF/WebP
-              </span>
-            </div>
-            <button
-              class="btn btn-coral btn-sm"
-              type="button"
-              :disabled="(!content.trim() && !images.length) || submitting || uploading"
-              @click="submit"
-            >
-              {{ submitting ? '发布中…' : replyTarget ? '发布回复' : '发布评论' }}
-            </button>
-          </div>
-          <input
-            ref="imageInputRef"
-            type="file"
-            accept="image/jpeg,image/png,image/gif,image/webp"
-            multiple
-            hidden
-            @change="onImagesChange"
-          />
+          <div v-if="uploading" class="image-thumb uploading-thumb">上传中…</div>
+        </div>
+
+        <textarea
+          ref="textareaRef"
+          v-model="content"
+          placeholder="留下你的精彩评论…"
+          maxlength="1000"
+          rows="2"
+          @paste="onPaste"
+        ></textarea>
+
+        <div class="composer-bar">
+          <button
+            class="tool-btn"
+            type="button"
+            :disabled="uploading || images.length >= MAX_IMAGES"
+            @click="pickImages"
+          >
+            图片{{ images.length ? ` ${images.length}/${MAX_IMAGES}` : '' }}
+          </button>
+          <span class="hint">{{ content.length }}/1000</span>
+          <button
+            class="send-btn"
+            type="button"
+            :disabled="(!content.trim() && !images.length) || submitting || uploading"
+            @click="submit"
+          >
+            {{ submitting ? '发送中…' : '发布' }}
+          </button>
         </div>
       </div>
-    </template>
+    </div>
+
+    <!-- 顶部输入框与底部浮层共用同一个选图入口，避免浮层出现时 ref 丢失 -->
+    <input
+      ref="imageInputRef"
+      type="file"
+      accept="image/jpeg,image/png,image/gif,image/webp"
+      multiple
+      hidden
+      @change="onImagesChange"
+    />
 
     <div v-if="loading" class="comments-state">
       <div class="spinner"></div>
@@ -508,21 +583,24 @@ onMounted(() => load(true))
       <p>写下第一条，作者和后来的人都会看到。</p>
     </div>
 
-    <template v-else>
-      <article v-for="item in comments" :key="item.id" class="comment">
-        <span class="avatar">
+    <ul v-else class="comment-list">
+      <li v-for="item in comments" :key="item.id" :data-cid="item.id" class="comment">
+        <span class="avatar sm">
           <img v-if="item.user?.avatar" :src="item.user.avatar" :alt="item.user.name" />
           <template v-else>{{ initialOf(item.user?.name || '匿') }}</template>
         </span>
-        <div class="comment-main">
-          <div class="comment-head">
-            <span class="c-name">{{ item.user?.name || '匿名用户' }}</span>
+
+        <div class="comment-body" @click="onCommentClick($event, item)">
+          <div class="meta">
+            <span class="name">{{ item.user?.name || '匿名用户' }}</span>
             <span v-if="item.userId === authorId" class="badge-author">作者</span>
-            <span class="c-time">{{ timeLabel(item.createdAt) }}</span>
           </div>
+
           <p v-if="item.content" class="comment-text">
-            <span v-if="item.replyToUser" class="reply-to">回复 @{{ item.replyToUser.name }}：</span>{{ item.content }}
+            <span v-if="item.replyToUser" class="reply-to">回复 @{{ item.replyToUser.name }}：</span
+            >{{ item.content }}
           </p>
+
           <div v-if="item.images?.length" class="comment-images">
             <button
               v-for="(src, index) in item.images"
@@ -535,26 +613,39 @@ onMounted(() => load(true))
               <img :src="src" alt="评论图片" loading="lazy" />
             </button>
           </div>
-          <div v-if="isLoggedIn" class="comment-acts">
-            <button type="button" @click="startReply(item)">回复</button>
-            <button v-if="canDelete(item)" type="button" @click="handleDelete(item)">删除</button>
+
+          <div class="sub">
+            <span class="c-time">{{ timeLabel(item.createdAt) }}</span>
+            <button type="button" class="link-btn" @click="startReply(item)">回复</button>
+            <button v-if="canDelete(item)" type="button" class="link-btn" @click="handleDelete(item)">
+              删除
+            </button>
           </div>
 
           <div v-if="item.replies?.length" class="replies">
-            <article v-for="reply in item.replies" :key="reply.id" class="reply">
-              <span class="avatar sm">
+            <div
+              v-for="reply in visibleReplies(item)"
+              :key="reply.id"
+              :data-cid="reply.id"
+              class="reply"
+            >
+              <span class="avatar xs">
                 <img v-if="reply.user?.avatar" :src="reply.user.avatar" :alt="reply.user.name" />
                 <template v-else>{{ initialOf(reply.user?.name || '匿') }}</template>
               </span>
-              <div class="comment-main">
-                <div class="comment-head">
-                  <span class="c-name">{{ reply.user?.name || '匿名用户' }}</span>
+
+              <div class="reply-body" @click="onCommentClick($event, reply)">
+                <div class="meta">
+                  <span class="name">{{ reply.user?.name || '匿名用户' }}</span>
                   <span v-if="reply.userId === authorId" class="badge-author">作者</span>
-                  <span class="c-time">{{ timeLabel(reply.createdAt) }}</span>
                 </div>
+
                 <p v-if="reply.content" class="comment-text">
-                  <span v-if="reply.replyToUser" class="reply-to">回复 @{{ reply.replyToUser.name }}：</span>{{ reply.content }}
+                  <span v-if="reply.replyToUser" class="reply-to"
+                    >回复 @{{ reply.replyToUser.name }}：</span
+                  >{{ reply.content }}
                 </p>
+
                 <div v-if="reply.images?.length" class="comment-images">
                   <button
                     v-for="(src, index) in reply.images"
@@ -567,29 +658,146 @@ onMounted(() => load(true))
                     <img :src="src" alt="评论图片" loading="lazy" />
                   </button>
                 </div>
-                <div v-if="isLoggedIn" class="comment-acts">
-                  <button type="button" @click="startReply(reply)">回复</button>
-                  <button v-if="canDelete(reply)" type="button" @click="handleDelete(reply, item)">
+
+                <div class="sub">
+                  <span class="c-time">{{ timeLabel(reply.createdAt) }}</span>
+                  <button type="button" class="link-btn" @click="startReply(reply)">回复</button>
+                  <button
+                    v-if="canDelete(reply)"
+                    type="button"
+                    class="link-btn"
+                    @click="handleDelete(reply, item)"
+                  >
                     删除
                   </button>
                 </div>
               </div>
-            </article>
+
+              <div class="like-col small">
+                <button
+                  class="like-btn"
+                  :class="{ liked: isLiked(reply.id) }"
+                  :disabled="likePending.has(reply.id)"
+                  :title="isLiked(reply.id) ? '取消点赞' : '点赞'"
+                  type="button"
+                  @click="toggleLike(reply)"
+                >
+                  {{ isLiked(reply.id) ? '♥' : '♡' }}
+                </button>
+                <span class="like-num">{{
+                  reply.likeCount > 0 ? formatNumber(reply.likeCount) : '赞'
+                }}</span>
+              </div>
+            </div>
+
+            <button
+              v-if="item.replies.length > PREVIEW_REPLIES"
+              class="expand-btn"
+              type="button"
+              @click="toggleReplies(item.id)"
+            >
+              {{
+                expandedThreads.has(item.id)
+                  ? '收起回复'
+                  : `展开 ${item.replies.length - PREVIEW_REPLIES} 条回复`
+              }}
+              <span class="chevron" :class="{ up: expandedThreads.has(item.id) }">⌄</span>
+            </button>
           </div>
         </div>
-      </article>
 
-      <button
-        v-if="hasMore && remainingCount > 0"
-        class="more-comments"
-        type="button"
-        :disabled="loadingMore"
-        @click="loadMore"
-      >
-        {{ loadingMore ? '加载中…' : `查看其余 ${remainingCount} 条讨论 ↓` }}
-      </button>
-    </template>
+        <div class="like-col">
+          <button
+            class="like-btn"
+            :class="{ liked: isLiked(item.id) }"
+            :disabled="likePending.has(item.id)"
+            :title="isLiked(item.id) ? '取消点赞' : '点赞'"
+            type="button"
+            @click="toggleLike(item)"
+          >
+            {{ isLiked(item.id) ? '♥' : '♡' }}
+          </button>
+          <span class="like-num">{{
+            item.likeCount > 0 ? formatNumber(item.likeCount) : '赞'
+          }}</span>
+        </div>
+      </li>
+    </ul>
+
+    <button
+      v-if="!loading && !loadFailed && hasMore && remainingCount > 0"
+      class="more-comments"
+      type="button"
+      :disabled="loadingMore"
+      @click="loadMore"
+    >
+      {{ loadingMore ? '加载中…' : `查看其余 ${remainingCount} 条讨论 ↓` }}
+    </button>
   </section>
+
+  <!-- 底部浮层回复栏：评论在页面靠下时也能边看上下文边回复 -->
+  <Teleport to="body">
+    <div v-if="isLoggedIn && replyTarget" class="reply-bar">
+      <div class="reply-bar-inner">
+        <div class="reply-bar-head">
+          <span>回复 <b>@{{ replyTarget.user?.name || '这条评论' }}</b></span>
+          <button class="close-btn" type="button" aria-label="取消回复" @click="clearReply">
+            ✕
+          </button>
+        </div>
+
+        <div
+          class="reply-bar-body"
+          :class="{ dragging }"
+          @dragenter.prevent="onDragEnter"
+          @dragover.prevent="onDragOver"
+          @dragleave.prevent="onDragLeave"
+          @drop.prevent="onDrop"
+        >
+          <div v-if="dragging" class="drop-mask">松开鼠标，上传图片</div>
+
+          <div v-if="images.length || uploading" class="image-preview">
+            <div v-for="(src, index) in images" :key="src" class="image-thumb">
+              <img :src="src" alt="待发送图片" />
+              <button type="button" class="image-remove" @click="removeImage(index)">×</button>
+            </div>
+            <div v-if="uploading" class="image-thumb uploading-thumb">上传中…</div>
+          </div>
+
+          <textarea
+            ref="replyTextareaRef"
+            v-model="content"
+            :placeholder="`回复 ${replyTarget.user?.name || '这条评论'}…`"
+            maxlength="1000"
+            rows="1"
+            @paste="onPaste"
+            @keydown.enter.exact.prevent="submit"
+            @keydown.esc="clearReply"
+          ></textarea>
+
+          <div class="reply-bar-foot">
+            <button
+              class="tool-btn"
+              type="button"
+              :disabled="uploading || images.length >= MAX_IMAGES"
+              @click="pickImages"
+            >
+              图片{{ images.length ? ` ${images.length}/${MAX_IMAGES}` : '' }}
+            </button>
+            <span class="hint">{{ content.length }}/1000</span>
+            <button
+              class="send-btn"
+              type="button"
+              :disabled="(!content.trim() && !images.length) || submitting || uploading"
+              @click="submit"
+            >
+              {{ submitting ? '发送中…' : '回复' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 
   <Teleport to="body">
     <div v-if="viewer" class="image-viewer" @click.self="closeViewer">
@@ -620,6 +828,9 @@ onMounted(() => load(true))
 
 <style scoped>
 .comments {
+  /* 点赞列宽度与列间距：顶层评论和回复共用，回复区靠它们反推缩进 */
+  --like-col: 40px;
+  --col-gap: 10px;
   margin-top: 44px;
   padding-top: 26px;
   border-top: 1px solid var(--line);
@@ -628,22 +839,21 @@ onMounted(() => load(true))
 .comments-head {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 10px;
 }
 
 .comments-head h2 {
   margin: 0;
   font-family: 'Playfair Display', Georgia, serif;
-  font-size: 26px;
+  font-size: 24px;
   font-weight: 500;
 }
 
-.comments-head h2 span {
-  margin-left: 6px;
-  color: var(--coral-dark);
+.comments-count {
+  color: var(--muted);
   font-family: 'DM Mono', monospace;
-  font-size: 16px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .login-tip {
@@ -651,7 +861,7 @@ onMounted(() => load(true))
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  margin: 20px 0 4px;
+  margin: 18px 0 4px;
   padding: 16px 18px;
   border: 1px dashed var(--line);
   background: var(--surface);
@@ -664,23 +874,16 @@ onMounted(() => load(true))
   line-height: 1.7;
 }
 
-.composer {
-  display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
-  gap: 12px;
-  margin: 22px 0 6px;
-}
-
-.avatar,
-.avatar.sm {
+/* 头像：统一圆形，三档尺寸 */
+.avatar {
   display: grid;
   place-items: center;
   overflow: hidden;
+  flex: 0 0 auto;
   border-radius: 50%;
   background: var(--coral);
   color: #fff;
   font-family: 'Playfair Display', Georgia, serif;
-  flex: 0 0 auto;
 }
 
 .avatar {
@@ -690,42 +893,50 @@ onMounted(() => load(true))
 }
 
 .avatar.sm {
-  width: 28px;
-  height: 28px;
-  font-size: 12px;
+  width: 34px;
+  height: 34px;
+  font-size: 13px;
 }
 
-.avatar img,
-.avatar.sm img {
+.avatar.xs {
+  width: 26px;
+  height: 26px;
+  font-size: 11px;
+}
+
+.avatar img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.reply-tip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-  color: var(--coral-dark);
-  font-size: 11px;
+/* 发布框：头像 + 卡片式输入区 */
+.composer {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 12px;
+  margin: 18px 0 6px;
+  align-items: start;
 }
 
-.reply-tip button {
-  padding: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-  text-decoration: underline;
-}
-
-.composer-body {
+.composer-box {
   position: relative;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
 }
 
-.composer-body.dragging textarea {
-  border-color: var(--coral);
-  background: var(--coral-tint);
+.composer-box:focus-within {
+  border-color: var(--ink);
+  background: #fff;
+}
+
+.composer-box.dragging textarea {
+  opacity: 0.4;
 }
 
 .drop-mask {
@@ -735,6 +946,7 @@ onMounted(() => load(true))
   display: grid;
   place-items: center;
   border: 1px dashed var(--coral);
+  border-radius: 12px;
   background: rgba(251, 250, 247, 0.92);
   color: var(--coral-dark);
   font-size: 12px;
@@ -742,65 +954,77 @@ onMounted(() => load(true))
   pointer-events: none;
 }
 
-.composer-body textarea {
+.composer-box textarea {
+  display: block;
   width: 100%;
-  min-height: 78px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
+  min-height: 44px;
+  padding: 0;
+  border: 0;
   outline: 0;
-  background: var(--surface);
+  background: transparent;
   color: var(--ink);
-  font-size: 13px;
-  line-height: 1.75;
+  font-size: 13.5px;
+  line-height: 1.7;
   resize: vertical;
 }
 
-.composer-body textarea:focus {
-  border-color: var(--coral);
-}
-
-.composer-body textarea::placeholder {
+.composer-box textarea::placeholder {
   color: #a9b3ae;
 }
 
-.composer-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 8px;
-}
-
-.composer-foot .hint {
-  color: var(--muted);
-  font-size: 10.5px;
-  line-height: 1.6;
-}
-
-.composer-tools {
+.composer-bar {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 0;
+  margin-top: 6px;
 }
 
-.image-btn {
-  flex: 0 0 auto;
-  padding: 4px 8px;
+.hint {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-btn {
+  padding: 3px 9px;
   border: 1px solid var(--line);
+  border-radius: 999px;
   background: transparent;
   color: var(--muted);
   font-size: 11px;
   font-weight: 700;
 }
 
-.image-btn:hover:not(:disabled) {
+.tool-btn:hover:not(:disabled) {
   border-color: var(--coral);
   color: var(--coral-dark);
 }
 
-.image-btn:disabled {
+.tool-btn:disabled {
   opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.send-btn {
+  margin-left: auto;
+  padding: 5px 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--coral);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  transition: background 0.15s ease;
+}
+
+.send-btn:hover:not(:disabled) {
+  background: var(--coral-dark);
+}
+
+.send-btn:disabled {
+  background: #eceee9;
+  color: #a9b3ae;
   cursor: not-allowed;
 }
 
@@ -813,11 +1037,11 @@ onMounted(() => load(true))
 
 .image-thumb {
   position: relative;
-  width: 76px;
-  height: 76px;
-  border: 1px solid var(--line);
+  width: 68px;
+  height: 68px;
   overflow: hidden;
-  background: var(--surface);
+  border-radius: 8px;
+  background: #fff;
 }
 
 .image-thumb img {
@@ -828,14 +1052,15 @@ onMounted(() => load(true))
 
 .image-remove {
   position: absolute;
-  top: 2px;
-  right: 2px;
+  top: 3px;
+  right: 3px;
   display: grid;
   place-items: center;
   width: 18px;
   height: 18px;
   padding: 0;
-  background: rgba(24, 34, 31, 0.72);
+  border-radius: 50%;
+  background: rgba(24, 34, 31, 0.68);
   color: #fff;
   font-size: 12px;
   line-height: 1;
@@ -848,8 +1073,241 @@ onMounted(() => load(true))
 .uploading-thumb {
   display: grid;
   place-items: center;
+  border: 1px dashed var(--line);
   color: var(--muted);
   font-size: 10px;
+}
+
+/* 评论列表 */
+.comment-list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.comment {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) var(--like-col);
+  gap: var(--col-gap);
+  padding: 18px 0;
+  border-top: 1px solid rgba(24, 34, 31, 0.06);
+}
+
+.comment:first-child {
+  border-top: 0;
+}
+
+.comment-body {
+  min-width: 0;
+  /* 整块可点即回复，用光标给出可操作提示 */
+  cursor: pointer;
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+
+.name {
+  color: #7f8b86;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.badge-author {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--coral-tint);
+  color: var(--coral-dark);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 15px;
+  letter-spacing: 0.04em;
+}
+
+.comment-text {
+  margin: 0 0 8px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.72;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.reply-to {
+  color: var(--muted);
+}
+
+.comment-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.comment-images img {
+  width: 88px;
+  height: 88px;
+  border-radius: 6px;
+  background: var(--surface);
+  object-fit: cover;
+}
+
+.comment-image {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  line-height: 0;
+  cursor: zoom-in;
+}
+
+.comment-image:hover img {
+  opacity: 0.88;
+}
+
+.sub {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.c-time {
+  color: #a2ada8;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #8b9691;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.link-btn:hover {
+  color: var(--coral-dark);
+}
+
+/* 回复区：向右吃掉「点赞列 + 列间距」，这样回复的点赞列与顶层落在同一条竖线上 */
+.replies {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  margin-right: calc(-1 * (var(--like-col) + var(--col-gap)));
+}
+
+.reply {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) var(--like-col);
+  gap: var(--col-gap);
+}
+
+/* 展开按钮与回复文字左对齐，避开头像列 */
+.replies .expand-btn {
+  align-self: flex-start;
+  margin-left: calc(26px + var(--col-gap));
+}
+
+.reply-body {
+  min-width: 0;
+  cursor: pointer;
+}
+
+.reply .comment-text {
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.reply .comment-images img {
+  width: 72px;
+  height: 72px;
+}
+
+.expand-btn {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #8b9691;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.expand-btn:hover {
+  color: var(--coral-dark);
+}
+
+.chevron {
+  display: inline-block;
+  line-height: 1;
+  transition: transform 0.18s ease;
+}
+
+.chevron.up {
+  transform: rotate(180deg);
+}
+
+/* 点赞列：图标在上、数字在下，固定在右侧 */
+.like-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding-top: 2px;
+  /* 关键：默认 stretch 会被拉成整条评论的高度（含下方回复），
+     透明盒子会盖住回复的点赞按钮，让子评论点不动 */
+  align-self: start;
+}
+
+.like-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #9aa6a1;
+  font-size: 19px;
+  line-height: 1;
+  transition:
+    color 0.15s ease,
+    transform 0.15s ease;
+}
+
+.like-btn:hover:not(:disabled) {
+  color: var(--coral);
+  transform: scale(1.08);
+}
+
+.like-btn.liked {
+  color: var(--coral);
+}
+
+.like-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.like-num {
+  color: #a2ada8;
+  font-size: 10.5px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.like-col.small .like-btn {
+  font-size: 16px;
+}
+
+.like-col.small .like-num {
+  font-size: 9.5px;
 }
 
 .comments-state {
@@ -857,6 +1315,118 @@ onMounted(() => load(true))
   text-align: center;
   color: var(--muted);
   font-size: 13px;
+}
+
+/* 回复浮层：固定在视口底部，遮住的高度用列表内边距补回来 */
+.comments.has-reply-bar {
+  padding-bottom: 250px;
+}
+
+.reply-bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 900;
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line);
+  background: rgba(251, 250, 247, 0.97);
+  box-shadow: 0 -12px 32px rgba(24, 34, 31, 0.08);
+  backdrop-filter: blur(10px);
+  animation: reply-bar-in 0.18s ease;
+}
+
+@keyframes reply-bar-in {
+  from {
+    transform: translateY(100%);
+  }
+
+  to {
+    transform: translateY(0);
+  }
+}
+
+.reply-bar-inner {
+  max-width: 780px;
+  margin: 0 auto;
+}
+
+.reply-bar-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.reply-bar-head b {
+  color: var(--coral-dark);
+  font-weight: 700;
+}
+
+.close-btn {
+  margin-left: auto;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.close-btn:hover {
+  color: var(--coral-dark);
+}
+
+.reply-bar-body {
+  position: relative;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  transition: border-color 0.15s ease;
+}
+
+.reply-bar-body:focus-within {
+  border-color: var(--ink);
+}
+
+.reply-bar-body textarea {
+  display: block;
+  width: 100%;
+  min-height: 68px;
+  max-height: 42vh;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.7;
+  resize: none;
+}
+
+.reply-bar-body textarea::placeholder {
+  color: #a9b3ae;
+}
+
+.reply-bar-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.reply-bar-foot .send-btn {
+  margin-left: auto;
+  padding: 7px 22px;
+  font-size: 12.5px;
+}
+
+.reply-bar .tool-btn {
+  padding: 5px 12px;
+  font-size: 11.5px;
 }
 
 .comments-state .state-title {
@@ -870,83 +1440,27 @@ onMounted(() => load(true))
   margin-top: 12px;
 }
 
-.comment {
-  display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
-  gap: 12px;
-  padding: 20px 0;
-  border-top: 1px solid var(--line);
-}
-
-.comment-main {
-  min-width: 0;
-}
-
-.comment-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.c-name {
-  font-size: 12.5px;
-  font-weight: 700;
-}
-
-.c-time {
-  color: var(--muted);
-  font-family: 'DM Mono', monospace;
-  font-size: 10px;
-}
-
-.badge-author {
-  padding: 1px 6px;
-  background: var(--coral);
-  color: #fff;
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-}
-
-.comment-text {
-  margin: 8px 0 10px;
-  font-size: 13.5px;
-  line-height: 1.85;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.reply-to {
-  color: var(--coral-dark);
-  font-weight: 700;
-}
-
-.comment-images {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.comment-images img {
-  width: 96px;
-  height: 96px;
-  border: 1px solid var(--line);
-  object-fit: cover;
-}
-
-.comment-image {
+.more-comments {
   display: block;
-  padding: 0;
-  border: 0;
+  width: 100%;
+  margin-top: 8px;
+  padding: 14px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
   background: transparent;
-  cursor: zoom-in;
-  line-height: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
 }
 
-.comment-image:hover img {
+.more-comments:hover:not(:disabled) {
   border-color: var(--coral);
+  color: var(--coral-dark);
+}
+
+.more-comments:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .image-viewer {
@@ -1020,6 +1534,46 @@ onMounted(() => load(true))
 }
 
 @media (max-width: 600px) {
+  .comments {
+    --like-col: 34px;
+    --col-gap: 8px;
+  }
+
+  .comment {
+    grid-template-columns: 30px minmax(0, 1fr) var(--like-col);
+    gap: var(--col-gap);
+    padding: 16px 0;
+  }
+
+  .avatar.sm {
+    width: 30px;
+    height: 30px;
+    font-size: 12px;
+  }
+
+  .comment-text {
+    font-size: 13.5px;
+  }
+
+  .comment-images img {
+    width: 74px;
+    height: 74px;
+  }
+
+  .composer-bar {
+    flex-wrap: wrap;
+  }
+
+  .hint {
+    order: 3;
+    width: 100%;
+  }
+
+  .login-tip {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
   .image-viewer {
     padding: 60px 16px;
   }
@@ -1028,90 +1582,14 @@ onMounted(() => load(true))
     width: 36px;
     height: 36px;
   }
-}
 
-.comment-acts {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.comment-acts button {
-  padding: 4px 6px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.comment-acts button:hover {
-  color: var(--coral-dark);
-}
-
-.replies {
-  margin: 12px 0 0;
-  padding-left: 14px;
-  border-left: 2px solid var(--line);
-}
-
-.reply {
-  display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
-  gap: 10px;
-  padding: 10px 0;
-}
-
-.reply .comment-text {
-  margin: 5px 0 6px;
-  font-size: 12.5px;
-}
-
-.reply .c-name {
-  font-size: 11.5px;
-}
-
-.more-comments {
-  display: block;
-  width: 100%;
-  margin-top: 8px;
-  padding: 14px;
-  border: 1px dashed var(--line);
-  background: transparent;
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 700;
-}
-
-.more-comments:hover:not(:disabled) {
-  border-color: var(--coral);
-  color: var(--coral-dark);
-}
-
-.more-comments:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-@media (max-width: 600px) {
-  .comments-head {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
+  .comments.has-reply-bar {
+    padding-bottom: 300px;
   }
 
-  .composer-foot {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-  }
-
-  .composer-tools {
-    flex-wrap: wrap;
-  }
-
-  .login-tip {
-    flex-direction: column;
-    align-items: stretch;
+  .reply-bar {
+    padding-left: 12px;
+    padding-right: 12px;
   }
 }
 </style>
