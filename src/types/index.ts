@@ -206,6 +206,8 @@ export interface CommentItem {
   images: string[]
   /** 评论点赞数，由后端 Redis 计数维护 */
   likeCount: number
+  /** 当前用户是否已点赞，由后端根据登录态返回；游客恒为 false */
+  isLiked: boolean
   user: CommentUser
   createdAt: string
 }

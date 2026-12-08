@@ -66,8 +66,6 @@ const hasMore = computed(() => lastBatchSize.value >= PAGE_SIZE)
 const remainingCount = computed(() => Math.max(0, total.value - comments.value.length))
 const isLoggedIn = computed(() => userStore.isLoggedIn)
 
-/** 本地点赞态：列表接口不返回「我是否点过」，这里按当前会话记录已点赞的评论 ID */
-const likedIds = ref(new Set<number>())
 /** 正在请求点赞的评论 ID，避免连点造成重复提交 */
 const likePending = ref(new Set<number>())
 /** 已展开全部回复的顶层评论 ID：默认只露前两条，其余折叠 */
@@ -145,26 +143,17 @@ function requireLogin(tip = '请先登录后再评论'): boolean {
   return false
 }
 
-/** 当前会话内是否已点赞该评论 */
-function isLiked(id: number): boolean {
-  return likedIds.value.has(id)
-}
-
-/** 点赞 / 取消点赞：点赞数以接口返回为准，本地只维护「我点过没有」 */
+/** 点赞 / 取消点赞：点赞数以接口返回为准，是否已点赞由 item.isLiked 就地维护 */
 async function toggleLike(item: CommentItem) {
   if (!requireLogin('请先登录后再点赞')) return
   if (likePending.value.has(item.id)) return
 
-  const action = isLiked(item.id) ? 'unlike' : 'like'
+  const action = item.isLiked ? 'unlike' : 'like'
   likePending.value.add(item.id)
   try {
     const res = await likeArticleComment({ commentId: item.id, action })
     item.likeCount = res.likeCount
-    if (action === 'like') {
-      likedIds.value.add(item.id)
-    } else {
-      likedIds.value.delete(item.id)
-    }
+    item.isLiked = action === 'like'
   } catch (error: unknown) {
     ui.toastError(error instanceof Error ? error.message : '操作失败，请稍后重试')
   } finally {
@@ -415,6 +404,7 @@ async function submit() {
       content: text,
       images: [...images.value],
       likeCount: 0,
+      isLiked: false,
       user: { id: me?.id ?? 0, name: me?.name ?? '我', avatar: me?.avatar ?? '' },
       createdAt: new Date().toISOString(),
     }
@@ -676,13 +666,13 @@ onMounted(() => load(true))
               <div class="like-col small">
                 <button
                   class="like-btn"
-                  :class="{ liked: isLiked(reply.id) }"
+                  :class="{ liked: reply.isLiked }"
                   :disabled="likePending.has(reply.id)"
-                  :title="isLiked(reply.id) ? '取消点赞' : '点赞'"
+                  :title="reply.isLiked ? '取消点赞' : '点赞'"
                   type="button"
                   @click="toggleLike(reply)"
                 >
-                  {{ isLiked(reply.id) ? '♥' : '♡' }}
+                  {{ reply.isLiked ? '♥' : '♡' }}
                 </button>
                 <span class="like-num">{{
                   reply.likeCount > 0 ? formatNumber(reply.likeCount) : '赞'
@@ -709,13 +699,13 @@ onMounted(() => load(true))
         <div class="like-col">
           <button
             class="like-btn"
-            :class="{ liked: isLiked(item.id) }"
+            :class="{ liked: item.isLiked }"
             :disabled="likePending.has(item.id)"
-            :title="isLiked(item.id) ? '取消点赞' : '点赞'"
+            :title="item.isLiked ? '取消点赞' : '点赞'"
             type="button"
             @click="toggleLike(item)"
           >
-            {{ isLiked(item.id) ? '♥' : '♡' }}
+            {{ item.isLiked ? '♥' : '♡' }}
           </button>
           <span class="like-num">{{
             item.likeCount > 0 ? formatNumber(item.likeCount) : '赞'
