@@ -16,6 +16,7 @@ export interface ArticleListItem {
   favoriteCount: number
   likeCount: number
   isTop: boolean
+  isShow: boolean
   userId: number
   createdAt: string
 }
@@ -38,6 +39,7 @@ export interface ArticleInfo {
   favoriteCount: number
   likeCount: number
   isTop: boolean
+  isShow: boolean
   userId: number
   author: AuthorInfo
   createdAt: string

@@ -80,6 +80,7 @@ async function onSave(event: MouseEvent) {
     <div class="row-info">
       <h3>
         <span v-if="article.isTop" class="top-mark">置顶</span>
+        <span v-if="article.isShow === false" class="private-mark">私密</span>
         {{ article.title }}
       </h3>
       <p>{{ article.summary || '暂无摘要，点击查看文章详情。' }}</p>
@@ -181,6 +182,20 @@ async function onSave(event: MouseEvent) {
   padding: 2px 6px;
   background: var(--coral-tint);
   color: var(--coral-dark);
+  font-family: 'DM Mono', monospace;
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  vertical-align: middle;
+}
+
+.private-mark {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 2px 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
   font-family: 'DM Mono', monospace;
   font-size: 9px;
   font-weight: 500;

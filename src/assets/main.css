@@ -265,6 +265,12 @@ h3 {
   color: var(--coral-dark);
 }
 
+.tag-muted {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
 .chip {
   flex: 0 0 auto;
   padding: 8px 13px;

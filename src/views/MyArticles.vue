@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { deleteArticle, getUserArticleList } from '@/api/article'
+import { deleteArticle, getUserArticleList, getMyPrivateArticles } from '@/api/article'
 import { useUserStore } from '@/stores/user'
 import { useUiStore } from '@/stores/ui'
 import type { ArticleListItem } from '@/types'
@@ -26,9 +26,14 @@ async function loadArticles() {
   loading.value = true
   errorMessage.value = ''
   try {
-    const res = await getUserArticleList(userStore.userInfo.id, page.value, pageSize)
-    articles.value = res.list
-    total.value = res.total
+    // 并行拉取自己的公开文章与私密文章，合并后按 id 倒序展示
+    const [publicRes, privateRes] = await Promise.all([
+      getUserArticleList(userStore.userInfo.id, page.value, pageSize),
+      getMyPrivateArticles({ page: page.value, pageSize }),
+    ])
+    const merged = [...publicRes.list, ...privateRes.list].sort((a, b) => b.id - a.id)
+    articles.value = merged.slice(0, pageSize)
+    total.value = publicRes.total + privateRes.total
   } catch (error: unknown) {
     errorMessage.value = error instanceof Error ? error.message : '文章加载失败，请稍后重试。'
   } finally {
@@ -78,7 +83,7 @@ onMounted(async () => {
       <div>
         <span class="eyebrow">My articles</span>
         <h1>我的文章</h1>
-        <p>共 {{ formatNumber(total) }} 篇，在这里继续写作或整理旧文。</p>
+        <p>共 {{ formatNumber(total) }} 篇（含私密文章），在这里继续写作或整理旧文。</p>
       </div>
       <router-link class="btn btn-coral" to="/articles/create">＋ 写新文章</router-link>
     </header>

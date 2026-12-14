@@ -21,6 +21,7 @@ const article = ref<ArticleInfo | null>(null)
 const renderedContent = ref('')
 const loading = ref(true)
 const notFound = ref(false)
+const noPermission = ref(false)
 const authorArticles = ref<ArticleListItem[]>([])
 const authorArticlesLoading = ref(false)
 const coverFailed = ref(false)
@@ -65,6 +66,7 @@ async function fetchArticle(id: number) {
   }
   loading.value = true
   notFound.value = false
+  noPermission.value = false
   coverFailed.value = false
   commentCount.value = null
   try {
@@ -73,8 +75,13 @@ async function fetchArticle(id: number) {
     ensureReactions().catch(() => {})
   } catch (error: unknown) {
     article.value = null
-    notFound.value = true
-    ui.toastError(error instanceof Error ? error.message : '文章不存在')
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('无权查看')) {
+      noPermission.value = true
+    } else {
+      notFound.value = true
+    }
+    ui.toastError(message || '文章不存在')
   } finally {
     loading.value = false
   }
@@ -173,6 +180,17 @@ onBeforeRouteUpdate((to) => {
       </router-link>
     </div>
 
+    <div v-else-if="noPermission" class="state-block">
+      <p class="state-title">无权查看</p>
+      <p>这是一篇私密文章，仅作者本人可以查看。如果你是作者，请先登录后再试。</p>
+      <div style="display: flex; gap: 18px; margin-top: 14px; justify-content: center">
+        <router-link class="text-button" :to="{ path: '/login', query: { redirect: route.fullPath } }">
+          登录后查看 →
+        </router-link>
+        <router-link class="text-button" to="/articles">去文章列表看看 →</router-link>
+      </div>
+    </div>
+
     <template v-else-if="article">
       <div class="detail-layout">
         <article class="detail-main">
@@ -180,6 +198,7 @@ onBeforeRouteUpdate((to) => {
 
           <header class="detail-header">
             <span class="tag" v-if="article.isTop">置顶文章</span>
+            <span class="tag tag-muted" v-if="article.isShow === false">私密文章 · 仅自己可见</span>
             <h1>{{ article.title }}</h1>
             <div class="detail-meta">
               <span class="meta-author">

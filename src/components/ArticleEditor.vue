@@ -22,6 +22,7 @@ const summary = ref('')
 const cover = ref('')
 const content = ref('')
 const isTop = ref(false)
+const isShow = ref(true)
 const coverBroken = ref(false)
 const coverUrlInput = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -41,6 +42,7 @@ async function loadArticle() {
     coverBroken.value = false
     content.value = data.content
     isTop.value = data.isTop
+    isShow.value = data.isShow !== false
   } catch (error: unknown) {
     ui.toastError(error instanceof Error ? error.message : '文章加载失败')
   } finally {
@@ -135,6 +137,7 @@ async function submit() {
         cover: cover.value.trim(),
         content: content.value,
         isTop: isTop.value,
+        isShow: isShow.value,
       })
       ui.toast('文章更新成功')
       emit('success', props.articleId)
@@ -144,6 +147,7 @@ async function submit() {
         summary: summary.value.trim(),
         cover: cover.value.trim(),
         content: content.value,
+        isShow: isShow.value,
       })
       const newId = Number(data)
       ui.toast('文章发表成功')
@@ -223,6 +227,11 @@ onMounted(loadArticle)
     ></textarea>
     <div v-show="tab === 'preview'" class="markdown-body preview-pane" v-html="previewHtml"></div>
     <p v-if="errors.content" class="form-error">{{ errors.content }}</p>
+
+    <label class="top-toggle">
+      <input v-model="isShow" type="checkbox" />
+      <span>设为公开文章（勾选后所有人可见，取消则仅自己可见）</span>
+    </label>
 
     <label v-if="isEdit" class="top-toggle">
       <input v-model="isTop" type="checkbox" />

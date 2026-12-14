@@ -32,6 +32,7 @@ export function createArticle(data: {
   content: string
   summary?: string
   cover?: string
+  isShow: boolean
 }) {
   return http.post<string>('/pri/article/create', data)
 }
@@ -44,6 +45,7 @@ export function updateArticle(data: {
   summary?: string
   cover?: string
   isTop?: boolean
+  isShow?: boolean
 }) {
   return http.put<string>('/pri/article/update', data)
 }
@@ -51,4 +53,14 @@ export function updateArticle(data: {
 /** 删除文章（需登录） */
 export function deleteArticle(id: number) {
   return http.delete<string>('/pri/article/delete', { id })
+}
+
+/** 分页获取当前用户自己的所有私密文章（需登录） */
+export function getMyPrivateArticles(params: {
+  title?: string
+  summary?: string
+  page?: number
+  pageSize?: number
+}) {
+  return http.post<PageData<ArticleListItem>>('/pri/article/list_by_me', params)
 }
