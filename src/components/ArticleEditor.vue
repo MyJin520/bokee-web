@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { createArticle, getArticleInfo, updateArticle } from '@/api/article'
 import { uploadFiles } from '@/api/file'
 import { useUiStore } from '@/stores/ui'
@@ -14,8 +14,10 @@ const isEdit = computed(() => Boolean(props.articleId))
 const loading = ref(false)
 const submitting = ref(false)
 const uploading = ref(false)
-const tab = ref<'write' | 'preview'>('write')
+const tab = ref<'write' | 'split' | 'preview'>('split')
 const previewHtml = ref('')
+const editorRef = ref<HTMLTextAreaElement | null>(null)
+const previewRef = ref<HTMLElement | null>(null)
 
 const title = ref('')
 const summary = ref('')
@@ -109,11 +111,48 @@ function removeCover() {
   coverUrlInput.value = ''
 }
 
-async function switchPreview() {
-  if (tab.value === 'preview') {
-    previewHtml.value = await renderMarkdown(content.value)
-  }
+// —— 分屏实时渲染（IDEA Markdown 编辑器效果）——
+
+// 实时渲染：输入停顿约 150ms 后更新预览，避免每个字符都触发整篇重渲染
+let renderTimer: ReturnType<typeof setTimeout> | undefined
+
+async function renderPreview() {
+  previewHtml.value = await renderMarkdown(content.value)
 }
+
+watch(content, () => {
+  if (tab.value === 'write') return
+  clearTimeout(renderTimer)
+  renderTimer = setTimeout(renderPreview, 150)
+})
+
+// 切到分屏/预览时立即渲染一次，保证视图总是最新
+watch(tab, (target) => {
+  if (target === 'write') return
+  clearTimeout(renderTimer)
+  renderPreview()
+})
+
+// 分屏滚动同步：按两栏可滚动高度的比例互相映射
+let syncingScroll = false
+
+function syncScroll(source: 'editor' | 'preview') {
+  if (syncingScroll || tab.value !== 'split') return
+  const editor = editorRef.value
+  const preview = previewRef.value
+  if (!editor || !preview) return
+  syncingScroll = true
+  const from = source === 'editor' ? editor : preview
+  const to = source === 'editor' ? preview : editor
+  const fromMax = from.scrollHeight - from.clientHeight
+  const toMax = to.scrollHeight - to.clientHeight
+  if (fromMax > 0) to.scrollTop = (from.scrollTop / fromMax) * toMax
+  requestAnimationFrame(() => {
+    syncingScroll = false
+  })
+}
+
+onUnmounted(() => clearTimeout(renderTimer))
 
 function validate(): boolean {
   errors.value = {}
@@ -214,7 +253,8 @@ onMounted(loadArticle)
       <label class="field-label" style="margin: 0"><span class="required">*</span> 正文内容（支持 Markdown）</label>
       <div class="editor-tabs">
         <button :class="['tab', { active: tab === 'write' }]" type="button" @click="tab = 'write'">写作</button>
-        <button :class="['tab', { active: tab === 'preview' }]" type="button" @click="tab = 'preview'; switchPreview()">预览</button>
+        <button :class="['tab', { active: tab === 'split' }]" type="button" @click="tab = 'split'">分屏</button>
+        <button :class="['tab', { active: tab === 'preview' }]" type="button" @click="tab = 'preview'">预览</button>
       </div>
     </div>
 
@@ -225,6 +265,23 @@ onMounted(loadArticle)
       rows="20"
       placeholder="# 在这里开始书写&#10;&#10;支持 Markdown 语法：标题、列表、引用、代码块、图片、链接…"
     ></textarea>
+
+    <div v-show="tab === 'split'" class="split-pane">
+      <textarea
+        ref="editorRef"
+        v-model="content"
+        class="field-area content-area mono split-editor"
+        placeholder="# 在这里开始书写&#10;&#10;支持 Markdown 语法：标题、列表、引用、代码块、图片、链接…"
+        @scroll="syncScroll('editor')"
+      ></textarea>
+      <div
+        ref="previewRef"
+        class="markdown-body preview-pane split-preview"
+        v-html="previewHtml"
+        @scroll="syncScroll('preview')"
+      ></div>
+    </div>
+
     <div v-show="tab === 'preview'" class="markdown-body preview-pane" v-html="previewHtml"></div>
     <p v-if="errors.content" class="form-error">{{ errors.content }}</p>
 
@@ -351,6 +408,30 @@ onMounted(loadArticle)
   background: var(--surface);
 }
 
+/* 分屏模式：左源码右实时预览 */
+.split-pane {
+  display: flex;
+  gap: 14px;
+  align-items: stretch;
+  margin-top: 10px;
+}
+
+.split-editor,
+.split-preview {
+  flex: 1;
+  min-width: 0;
+  height: 560px;
+  margin-top: 0;
+}
+
+.split-editor {
+  resize: vertical;
+}
+
+.split-preview {
+  overflow-y: auto;
+}
+
 .top-toggle {
   display: flex;
   align-items: center;
@@ -379,6 +460,16 @@ onMounted(loadArticle)
   .cover-url {
     flex-direction: row;
     align-items: center;
+  }
+
+  .split-pane {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .split-editor,
+  .split-preview {
+    height: 320px;
   }
 }
 </style>
