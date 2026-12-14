@@ -268,7 +268,7 @@ watch(
         </div>
       </div>
 
-      <aside class="sidebar" id="about">
+      <aside class="sidebar">
         <!-- 作者卡片：已登录展示当前用户，未登录展示博客介绍 -->
         <section v-if="userStore.isLoggedIn" class="profile-card">
           <p class="side-title profile-side-title">My account</p>
@@ -299,7 +299,7 @@ watch(
           <router-link class="profile-link" to="/login">登录 / 注册，开始写作 →</router-link>
         </section>
 
-        <section class="side-block" id="topics">
+        <section class="side-block">
           <p class="side-title">Popular topics</p>
           <div class="topic-list">
             <button class="topic" type="button" @click="selectTopic('all')">全部文章</button>

@@ -47,8 +47,6 @@ const navItems: NavItem[] = [
     requiresAuth: true,
     match: (path: string) => path.startsWith('/feedback'),
   },
-  { label: '专题', to: '/#topics', match: () => false },
-  { label: '关于', to: '/#about', match: () => false },
 ]
 
 const visibleNavItems = computed(() =>
