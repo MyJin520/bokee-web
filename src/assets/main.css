@@ -573,18 +573,22 @@ h3 {
 
 .markdown-body pre {
   margin: 1.2em 0;
-  padding: 16px 18px;
+  padding: 12px 14px;
   overflow-x: auto;
   border: 1px solid var(--line);
   font-size: 0.85rem;
-  line-height: 1.6;
+  line-height: 1.45;
+  font-family: 'DM Mono', ui-monospace, Consolas, monospace;
 }
 
-.markdown-body pre code {
+/* pre code.hljs 的优先级高于 pre code，可稳定覆盖 hljs 主题自带的 padding: 1em，避免代码块双重内边距 */
+.markdown-body pre code,
+.markdown-body pre code.hljs {
   padding: 0;
   background: transparent;
   color: inherit;
   font-size: inherit;
+  line-height: inherit;
 }
 
 @media (max-width: 600px) {
