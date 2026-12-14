@@ -51,7 +51,11 @@ const loadingOlder = ref(false)
 const chatError = ref('')
 const draft = ref('')
 const sending = ref(false)
-const sendingImage = ref(false)
+/** 输入框暂存的待发送图片（已上传的地址），与文字一起发送 */
+const draftImages = ref<string[]>([])
+const uploadingImages = ref(false)
+/** 单次发送最多携带的图片数，与评论区上限保持一致 */
+const MAX_DRAFT_IMAGES = 9
 const creating = ref(false)
 const loadingList = ref(false)
 const listError = ref('')
@@ -87,11 +91,13 @@ const canLoadMore = computed(() => im.conversations.length < im.total)
 const conversationCount = computed(() => Math.max(im.total, im.conversations.length))
 const draftLength = computed(() => [...draft.value].length)
 const canSubmit = computed(
-  () => !!draft.value.trim() && !sending.value && !!activeConv.value?.canSend,
+  () =>
+    (!!draft.value.trim() || draftImages.value.length > 0) &&
+    !sending.value &&
+    !uploadingImages.value &&
+    !!activeConv.value?.canSend,
 )
-const peerReadId = computed(() =>
-  activeId.value ? (im.peerReadCursors[activeId.value] ?? 0) : 0,
-)
+const peerReadId = computed(() => (activeId.value ? (im.peerReadCursors[activeId.value] ?? 0) : 0))
 const lockHint = computed(() => {
   // quotaRemaining 为 -1 表示当前用户不受额度限制（例如被发起方回复的陌生会话）
   const quota = activeConv.value?.quotaRemaining ?? -1
@@ -102,9 +108,7 @@ const lockHint = computed(() => {
 
 /** 引用块显示的发送者昵称：引用我方消息显示我方昵称，引用对方显示对方昵称 */
 function replySenderName(msg: ChatMessage): string {
-  return msg.replyToSenderId === myId.value
-    ? myName.value
-    : activeConv.value?.peer.name ?? '对方'
+  return msg.replyToSenderId === myId.value ? myName.value : (activeConv.value?.peer.name ?? '对方')
 }
 
 /** 文本消息按链接拆分为渲染片段 */
@@ -417,7 +421,10 @@ function createClientMsgId(): string {
 }
 
 /** 组装引用快照（乐观气泡使用；服务端返回后以库中快照为准） */
-function quoteSnapshot(): Pick<ChatMessage, 'replyToId' | 'replyToSenderId' | 'replyToMsgType' | 'replyToContent'> {
+function quoteSnapshot(): Pick<
+  ChatMessage,
+  'replyToId' | 'replyToSenderId' | 'replyToMsgType' | 'replyToContent'
+> {
   const quoted = replyingTo.value
   if (!quoted) {
     return { replyToId: 0, replyToSenderId: 0, replyToMsgType: '', replyToContent: '' }
@@ -430,28 +437,20 @@ function quoteSnapshot(): Pick<ChatMessage, 'replyToId' | 'replyToSenderId' | 'r
   }
 }
 
-async function send() {
-  const conv = activeConv.value
-  if (!conv) return
-  const content = draft.value.trim()
-  if (!content || sending.value) return
-  if (!conv.canSend) {
-    ui.toastError(lockHint.value)
-    return
-  }
-  if ([...content].length > im.maxContentLength) {
-    ui.toastError(`消息内容不能超过 ${im.maxContentLength} 个字符`)
-    return
-  }
-
+/** 统一投递一条消息：乐观渲染 → 调用接口 → 用真实消息替换气泡；失败移除气泡并抛出 */
+async function dispatchMessage(
+  conv: IMConversation,
+  msgType: 'text' | 'image',
+  content: string,
+  quote: ReturnType<typeof quoteSnapshot>,
+) {
   const clientMsgId = createClientMsgId()
-  const quote = quoteSnapshot()
   const optimistic: ChatMessage = {
     id: 0,
     conversationId: conv.id,
     senderId: myId.value,
     receiverId: conv.peer.id,
-    msgType: 'text',
+    msgType,
     content,
     clientMsgId,
     ...quote,
@@ -461,34 +460,87 @@ async function send() {
     pending: true,
   }
   messages.value.push(optimistic)
-  draft.value = ''
-  replyingTo.value = null
-  sending.value = true
   scrollToBottom()
-
   try {
     const result = await sendMessage({
       targetId: conv.peer.id,
       content,
       clientMsgId,
+      msgType,
       replyToId: quote.replyToId,
     })
     appendMessage(result)
     im.applySendResult(result)
     if (result.unlocked) ui.toast('会话已解锁，可以自由沟通')
-    scrollToBottom()
-  } catch (error: unknown) {
-    // 发送失败：撤掉乐观气泡，把内容还给输入框，复用 clientMsgId 的重试交给用户再次发送
+  } catch (error) {
     messages.value = messages.value.filter(
       (item) => !(item.id === 0 && item.clientMsgId === clientMsgId),
     )
-    if (!draft.value) draft.value = content
-    const code = error instanceof ApiError ? error.code : 0
-    if (code === IM_CODE_QUOTA_EXCEEDED) {
-      im.markQuotaExceeded(conv.id)
+    throw error
+  }
+}
+
+/** 发送：文字（如有）在前、图片逐条在后，一次动作全部发出 */
+async function send() {
+  const conv = activeConv.value
+  if (!conv || sending.value || uploadingImages.value) return
+  const text = draft.value.trim()
+  const images = [...draftImages.value]
+  if (!text && !images.length) return
+  if (!conv.canSend) {
+    ui.toastError(lockHint.value)
+    return
+  }
+  if ([...text].length > im.maxContentLength) {
+    ui.toastError(`消息内容不能超过 ${im.maxContentLength} 个字符`)
+    return
+  }
+
+  sending.value = true
+  // 引用快照只挂在本次发送的第一条消息上
+  const quote = quoteSnapshot()
+  const noQuote = { replyToId: 0, replyToSenderId: 0, replyToMsgType: '', replyToContent: '' }
+  let first = true
+  const unsentImages: string[] = []
+  let textSent = false
+  let lastError: unknown = null
+
+  try {
+    if (text) {
+      try {
+        await dispatchMessage(conv, 'text', text, quote)
+        first = false
+        textSent = true
+      } catch (error) {
+        lastError = error
+      }
     }
-    ui.toastError(error instanceof Error ? error.message : '消息发送失败，请稍后重试')
+    for (const url of images) {
+      // 首条失败（如陌生会话额度耗尽）后停止发送，未发送的图片留在输入框等待重试
+      if (lastError) {
+        unsentImages.push(url)
+        continue
+      }
+      try {
+        await dispatchMessage(conv, 'image', url, first ? quote : noQuote)
+        first = false
+      } catch (error) {
+        lastError = error
+        unsentImages.push(url)
+      }
+    }
   } finally {
+    if (textSent) draft.value = ''
+    draftImages.value = unsentImages
+    if (!first) replyingTo.value = null
+    if (lastError) {
+      const code = lastError instanceof ApiError ? lastError.code : 0
+      if (code === IM_CODE_QUOTA_EXCEEDED) {
+        im.markQuotaExceeded(conv.id)
+      }
+      ui.toastError(lastError instanceof Error ? lastError.message : '消息发送失败，请稍后重试')
+    }
+    scrollToBottom()
     sending.value = false
     inputEl.value?.focus()
   }
@@ -522,81 +574,117 @@ function locateReply(msg: ChatMessage) {
 /* ============ 图片 ============ */
 
 function pickImage() {
+  if (draftImages.value.length >= MAX_DRAFT_IMAGES) {
+    ui.toast(`一次最多发送 ${MAX_DRAFT_IMAGES} 张图片`)
+    return
+  }
   imageInputEl.value?.click()
 }
 
-async function onImagePicked(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
+/** 从 DataTransfer（粘贴 / 拖拽）中提取图片文件 */
+function extractImageFiles(dataTransfer: DataTransfer | null): File[] {
+  return Array.from(dataTransfer?.items ?? [])
+    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => file !== null)
+}
+
+/** 校验并上传图片文件，成功后暂存到输入框，随文字一起发送（选图、粘贴、拖拽共用） */
+async function stageImageFiles(files: File[]) {
   const conv = activeConv.value
-  if (!file || !conv) return
-  if (!IMAGE_TYPES.includes(file.type)) {
-    ui.toastError('仅支持发送 JPG / PNG / GIF / WebP 图片')
-    return
-  }
-  if (file.size > 32 << 20) {
-    ui.toastError('图片大小不能超过 32MB')
-    return
-  }
+  if (!files.length || !conv) return
   if (!conv.canSend) {
     ui.toastError(lockHint.value)
     return
   }
+  const remaining = MAX_DRAFT_IMAGES - draftImages.value.length
+  if (remaining <= 0) {
+    ui.toast(`一次最多发送 ${MAX_DRAFT_IMAGES} 张图片`)
+    return
+  }
+  if (files.length > remaining) {
+    ui.toast(`一次最多发送 ${MAX_DRAFT_IMAGES} 张图片，已只保留前 ${remaining} 张`)
+  }
+  const selected = files.slice(0, remaining)
+  for (const file of selected) {
+    if (!IMAGE_TYPES.includes(file.type)) {
+      ui.toastError('仅支持发送 JPG / PNG / GIF / WebP 图片')
+      return
+    }
+    if (file.size > 32 << 20) {
+      ui.toastError('图片大小不能超过 32MB')
+      return
+    }
+  }
 
-  sendingImage.value = true
+  uploadingImages.value = true
   try {
-    const [uploaded] = await uploadFiles([file])
-    if (!uploaded?.url) {
+    const uploaded = await uploadFiles(selected)
+    const urls = uploaded.map((item) => item.url).filter((url) => Boolean(url))
+    if (!urls.length) {
       ui.toastError('图片上传失败，请稍后重试')
       return
     }
-    await sendImageMessage(conv, uploaded.url)
+    draftImages.value = [...draftImages.value, ...urls].slice(0, MAX_DRAFT_IMAGES)
   } catch (error: unknown) {
-    ui.toastError(error instanceof Error ? error.message : '图片发送失败，请稍后重试')
+    ui.toastError(error instanceof Error ? error.message : '图片上传失败')
   } finally {
-    sendingImage.value = false
+    uploadingImages.value = false
   }
 }
 
-async function sendImageMessage(conv: IMConversation, url: string) {
-  const clientMsgId = createClientMsgId()
-  const quote = quoteSnapshot()
-  const optimistic: ChatMessage = {
-    id: 0,
-    conversationId: conv.id,
-    senderId: myId.value,
-    receiverId: conv.peer.id,
-    msgType: 'image',
-    content: url,
-    clientMsgId,
-    ...quote,
-    replyRecalled: false,
-    recalled: false,
-    createdAt: new Date().toISOString(),
-    pending: true,
-  }
-  messages.value.push(optimistic)
-  replyingTo.value = null
-  scrollToBottom()
+async function onImagePicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  await stageImageFiles(files)
+}
 
-  try {
-    const result = await sendMessage({
-      targetId: conv.peer.id,
-      content: url,
-      clientMsgId,
-      msgType: 'image',
-      replyToId: quote.replyToId,
-    })
-    appendMessage(result)
-    im.applySendResult(result)
-    scrollToBottom()
-  } catch (error: unknown) {
-    messages.value = messages.value.filter(
-      (item) => !(item.id === 0 && item.clientMsgId === clientMsgId),
-    )
-    ui.toastError(error instanceof Error ? error.message : '图片发送失败，请稍后重试')
+/** 粘贴：剪贴板里有图片时暂存到输入框，纯文本粘贴不拦截 */
+function onPaste(event: ClipboardEvent) {
+  const files = extractImageFiles(event.clipboardData)
+  if (!files.length) return
+  event.preventDefault()
+  void stageImageFiles(files)
+}
+
+/** 移除暂存图片 */
+function removeDraftImage(index: number) {
+  draftImages.value = draftImages.value.filter((_, i) => i !== index)
+}
+
+/* ============ 拖拽添加图片（与评论区的拖拽上传体验一致） ============ */
+
+/** 拖拽进入的层级计数，避免子元素 dragenter/dragleave 造成遮罩闪烁 */
+let dragDepth = 0
+const dragging = ref(false)
+
+function onDragEnter(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes('Files')) return
+  dragDepth += 1
+  dragging.value = true
+}
+
+function onDragOver(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes('Files')) return
+  event.dataTransfer.dropEffect = 'copy'
+}
+
+function onDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dragging.value = false
+}
+
+function onDrop(event: DragEvent) {
+  dragDepth = 0
+  dragging.value = false
+  const files = extractImageFiles(event.dataTransfer)
+  if (!files.length) {
+    const dropped = Array.from(event.dataTransfer?.files ?? [])
+    if (dropped.length) ui.toastError('仅支持拖入图片文件')
+    return
   }
+  void stageImageFiles(files)
 }
 
 /* ============ 撤回 ============ */
@@ -847,9 +935,7 @@ watch(
                   {{ loadingOlder ? '加载中…' : '↑ 加载更早的消息' }}
                 </button>
               </div>
-              <div v-else class="chat-start">
-                与 {{ activeConv.peer.name }} 的对话从这里开始
-              </div>
+              <div v-else class="chat-start">与 {{ activeConv.peer.name }} 的对话从这里开始</div>
 
               <template v-for="(msg, index) in messages" :key="msg.id || msg.clientMsgId">
                 <div v-if="showDay(index)" class="day-divider">
@@ -887,7 +973,10 @@ watch(
                         @click="quoteState(msg) === 'normal' && locateReply(msg)"
                       >
                         <span class="quote-name">{{ replySenderName(msg) }}:</span>
-                        <span v-if="quoteState(msg) === 'recalled'" class="quote-text quote-recalled">
+                        <span
+                          v-if="quoteState(msg) === 'recalled'"
+                          class="quote-text quote-recalled"
+                        >
                           引用内容已撤回
                         </span>
                         <span v-else class="quote-text">{{ replyPreview(msg) }}</span>
@@ -929,9 +1018,7 @@ watch(
                       <span>{{ formatMessageTime(msg.createdAt) }}</span>
                       <span v-if="msg.pending" class="meta-note">发送中…</span>
                       <span
-                        v-else-if="
-                          msg.id > 0 && msg.senderId === myId && peerReadId >= msg.id
-                        "
+                        v-else-if="msg.id > 0 && msg.senderId === myId && peerReadId >= msg.id"
                         class="meta-note"
                       >
                         已读
@@ -985,50 +1072,83 @@ watch(
                 </span>
                 <span class="reply-bar-text">{{ quotePreview(replyingTo) }}</span>
               </div>
-              <button type="button" class="reply-bar-close" aria-label="取消引用" @click="cancelReply">
+              <button
+                type="button"
+                class="reply-bar-close"
+                aria-label="取消引用"
+                @click="cancelReply"
+              >
                 ×
               </button>
             </div>
 
-            <div class="composer-box">
-              <input
-                ref="imageInputEl"
-                type="file"
-                accept="image/jpeg,image/png,image/gif,image/webp"
-                hidden
-                @change="onImagePicked"
-              />
-              <button
-                class="icon-btn"
-                type="button"
-                title="发送图片"
-                :disabled="!activeConv.canSend || sendingImage || sending"
-                @click="pickImage"
-              >
-                {{ sendingImage ? '…' : '🖼' }}
-              </button>
-              <textarea
-                ref="inputEl"
-                v-model="draft"
-                class="composer-input"
-                rows="3"
-                :maxlength="im.maxContentLength"
-                :disabled="!activeConv.canSend"
-                placeholder="说点什么…（Enter 发送，Shift + Enter 换行）"
-                @keydown="onKeydown"
-              ></textarea>
-              <div class="composer-actions">
-                <span class="composer-count" :class="{ over: draftLength > im.maxContentLength }">
-                  {{ draftLength }} / {{ im.maxContentLength }}
-                </span>
+            <div
+              class="composer-box"
+              :class="{ dragging }"
+              @dragenter.prevent="onDragEnter"
+              @dragover.prevent="onDragOver"
+              @dragleave.prevent="onDragLeave"
+              @drop.prevent="onDrop"
+            >
+              <div v-if="dragging" class="drop-mask">松开鼠标，添加图片</div>
+
+              <div v-if="draftImages.length || uploadingImages" class="image-preview">
+                <div v-for="(src, index) in draftImages" :key="src" class="image-thumb">
+                  <img :src="src" alt="待发送图片" />
+                  <button
+                    type="button"
+                    class="image-remove"
+                    :disabled="sending"
+                    @click="removeDraftImage(index)"
+                  >
+                    ×
+                  </button>
+                </div>
+                <div v-if="uploadingImages" class="image-thumb uploading-thumb">上传中…</div>
+              </div>
+
+              <div class="composer-row">
+                <input
+                  ref="imageInputEl"
+                  type="file"
+                  accept="image/jpeg,image/png,image/gif,image/webp"
+                  multiple
+                  hidden
+                  @change="onImagePicked"
+                />
                 <button
-                  class="btn btn-coral btn-sm"
+                  class="icon-btn"
                   type="button"
-                  :disabled="!canSubmit"
-                  @click="send"
+                  title="添加图片"
+                  :disabled="!activeConv.canSend || uploadingImages || sending"
+                  @click="pickImage"
                 >
-                  {{ sending ? '发送中…' : '发送' }}
+                  {{ uploadingImages ? '…' : '+' }}
                 </button>
+                <textarea
+                  ref="inputEl"
+                  v-model="draft"
+                  class="composer-input"
+                  rows="3"
+                  :maxlength="im.maxContentLength"
+                  :disabled="!activeConv.canSend"
+                  placeholder="说点什么…（Enter 发送，Shift + Enter 换行，可粘贴或拖入图片）"
+                  @keydown="onKeydown"
+                  @paste="onPaste"
+                ></textarea>
+                <div class="composer-actions">
+                  <span class="composer-count" :class="{ over: draftLength > im.maxContentLength }">
+                    {{ draftLength }} / {{ im.maxContentLength }}
+                  </span>
+                  <button
+                    class="btn btn-coral btn-sm"
+                    type="button"
+                    :disabled="!canSubmit"
+                    @click="send"
+                  >
+                    {{ sending ? '发送中…' : '发送' }}
+                  </button>
+                </div>
               </div>
             </div>
           </footer>
@@ -1660,7 +1780,9 @@ watch(
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  font-size: 16px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -1704,9 +1826,92 @@ watch(
 }
 
 .composer-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 输入行：图片按钮 + 文本框 + 发送按钮 */
+.composer-row {
   display: flex;
   align-items: flex-end;
   gap: 10px;
+}
+
+/* 暂存图片预览条：与评论区的上传预览体验一致 */
+.image-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 0 2px;
+}
+
+.image-thumb {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.image-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.image-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(24, 34, 31, 0.68);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.image-remove:hover:not(:disabled) {
+  background: var(--coral-dark);
+}
+
+.image-remove:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.uploading-thumb {
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 10px;
+}
+
+/* 拖拽图片遮罩：与评论区上传体验一致 */
+.composer-box .drop-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--coral);
+  background: rgba(251, 250, 247, 0.92);
+  color: var(--coral-dark);
+  font-size: 12px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.composer-box.dragging .composer-input {
+  opacity: 0.4;
 }
 
 .composer-input {
