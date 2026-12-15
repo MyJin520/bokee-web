@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { getUserList } from '@/api/user'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { getUserList, resetUserPasswordByAdmin } from '@/api/user'
 import { ApiError } from '@/api/request'
+import { useUiStore } from '@/stores/ui'
 import { useUserStore } from '@/stores/user'
 import type { UserInfo } from '@/types'
 import { formatDate, formatNumber, initialOf } from '@/utils/format'
 
 const userStore = useUserStore()
+const ui = useUiStore()
 
 /** 状态筛选项：后端 status 为精确匹配，空串表示不筛选 */
 const STATUS_OPTIONS = [
@@ -93,7 +95,63 @@ onMounted(async () => {
     return
   }
   load()
+  window.addEventListener('keydown', onKeydown)
 })
+
+onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+
+/* ============ 重置他人密码 ============ */
+const currentUserId = computed(() => userStore.userInfo?.id ?? 0)
+const pwdModal = ref<{ open: boolean; user: UserInfo | null }>({ open: false, user: null })
+const pwdForm = ref({ next: '', confirm: '' })
+const pwdError = ref('')
+const pwdSubmitting = ref(false)
+
+function openResetPassword(user: UserInfo) {
+  if (user.id === currentUserId.value) {
+    ui.toast('自己的密码请在个人中心修改')
+    return
+  }
+  pwdForm.value = { next: '', confirm: '' }
+  pwdError.value = ''
+  pwdSubmitting.value = false
+  pwdModal.value = { open: true, user }
+}
+
+function closeResetPassword() {
+  if (pwdSubmitting.value) return
+  pwdModal.value = { open: false, user: null }
+}
+
+async function submitResetPassword() {
+  const target = pwdModal.value.user
+  if (!target || pwdSubmitting.value) return
+  const { next, confirm } = pwdForm.value
+  if (next.length < 6 || next.length > 64) {
+    pwdError.value = '新密码长度需为 6–64 位'
+    return
+  }
+  if (next !== confirm) {
+    pwdError.value = '两次输入的新密码不一致'
+    return
+  }
+  pwdSubmitting.value = true
+  pwdError.value = ''
+  try {
+    await resetUserPasswordByAdmin({ userId: target.id, newPassword: next })
+    pwdModal.value = { open: false, user: null }
+    ui.toast(`已重置 ${target.name} 的密码`)
+  } catch (error: unknown) {
+    pwdError.value = error instanceof Error ? error.message : '重置失败，请稍后重试'
+  } finally {
+    pwdSubmitting.value = false
+  }
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (!pwdModal.value.open) return
+  if (event.key === 'Escape') closeResetPassword()
+}
 </script>
 
 <template>
@@ -161,6 +219,7 @@ onMounted(async () => {
                 <th>邮箱</th>
                 <th>粉丝</th>
                 <th>注册时间</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -192,6 +251,17 @@ onMounted(async () => {
                 <td>{{ user.email || '—' }}</td>
                 <td class="mono">{{ formatNumber(user.followersCount) }}</td>
                 <td class="cell-muted mono">{{ formatDate(user.createdAt) }}</td>
+                <td>
+                  <button
+                    v-if="user.id !== currentUserId"
+                    class="row-action"
+                    type="button"
+                    @click="openResetPassword(user)"
+                  >
+                    重置密码
+                  </button>
+                  <span v-else class="cell-muted">本人在个人中心修改</span>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -210,6 +280,47 @@ onMounted(async () => {
         <button class="text-button" type="button" style="margin-top: 12px" @click="resetFilters">清除筛选 →</button>
       </div>
     </template>
+
+    <Teleport to="body">
+      <div v-if="pwdModal.open" class="modal-backdrop" @click.self="closeResetPassword">
+        <div class="modal-panel" role="dialog" aria-modal="true">
+          <h3 class="modal-title">重置密码</h3>
+          <p class="modal-text">
+            为 <strong>{{ pwdModal.user?.name }}</strong> 设置一个新密码，对方的旧密码无需提供，重置后旧密码立即失效。
+          </p>
+          <label class="pwd-field">
+            <span class="pwd-label">新密码</span>
+            <input
+              v-model="pwdForm.next"
+              class="field-input"
+              type="password"
+              autocomplete="new-password"
+              placeholder="6–64 位"
+            />
+          </label>
+          <label class="pwd-field">
+            <span class="pwd-label">确认新密码</span>
+            <input
+              v-model="pwdForm.confirm"
+              class="field-input"
+              type="password"
+              autocomplete="new-password"
+              placeholder="再输入一次"
+              @keyup.enter="submitResetPassword"
+            />
+          </label>
+          <p v-if="pwdError" class="form-error">{{ pwdError }}</p>
+          <div class="modal-actions">
+            <button class="btn btn-outline btn-sm" type="button" :disabled="pwdSubmitting" @click="closeResetPassword">
+              取消
+            </button>
+            <button class="btn btn-coral btn-sm" type="button" :disabled="pwdSubmitting" @click="submitResetPassword">
+              {{ pwdSubmitting ? '提交中…' : '确认重置' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -363,6 +474,43 @@ onMounted(async () => {
   border: 1px dashed var(--line);
   background: var(--surface);
   margin-top: 22px;
+}
+
+.row-action {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
+}
+
+.row-action:hover {
+  border-color: var(--coral);
+  background: var(--coral-tint);
+  color: var(--coral-dark);
+}
+
+.pwd-field {
+  display: block;
+  margin-bottom: 14px;
+}
+
+.pwd-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.modal-actions {
+  margin-top: 20px;
 }
 
 @media (max-width: 1024px) {

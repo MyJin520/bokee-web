@@ -42,6 +42,18 @@ export function changePassword(data: { oldPassword: string; newPassword: string 
 }
 
 /**
+ * 超级管理员重置指定用户的密码（无需该用户的旧密码）
+ * 后端校验层要求 oldPassword 非空、但管理员路径不校验它的值，因此传一个占位值
+ */
+export function resetUserPasswordByAdmin(params: { userId: number; newPassword: string }) {
+  return http.post<string>('/pri/user/forget_password', {
+    oldPassword: '-',
+    newPassword: params.newPassword,
+    specifyUserId: params.userId,
+  })
+}
+
+/**
  * 查询其他用户（需登录，普通用户即可调用）
  * 返回脱敏的用户简要信息（id / 昵称 / 头像），不涉及联系方式
  * id 为精确查询（作者主页直达），name 为模糊查询（作者发现页）
