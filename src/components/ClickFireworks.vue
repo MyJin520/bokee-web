@@ -26,6 +26,25 @@ const BUBBLE_COLORS = ['#ff6b6b', '#f7b267', '#ffe066', '#4ecdc4', '#5a87ff', '#
 const SAKURA_COLORS = ['#ffd3e0', '#ffc2d1', '#ffb3c6', '#ff9ebb', '#ffe3ec']
 const FESTIVAL_COLORS = ['#ff1461', '#18ff92', '#5a87ff', '#fbf38c', '#00fff9', '#ff00d4']
 
+/**
+ * 特效体量基准：五种特效共用同一套数值，保证「扩散范围」和「粒子大小」彼此一致，
+ * 不会出现星星特别大、气泡特别散的情况。要整体放大或缩小，只改 SCALE 即可。
+ */
+const SCALE = 0.34
+/** 主体粒子（星星 / 爱心 / 甜甜圈）的基准半径 */
+const BASE_SIZE = 11 * SCALE
+/** 小颗粒（火花 / 糖针 / 故障块）的基准半径，比例略高于主体，避免缩小后看不见 */
+const SMALL_SIZE = 4.2 * SCALE
+/** 单次特效的视觉半径，粒子位移与光环半径都在这个量级内 */
+const REACH = 150 * SCALE
+/** 初速度下限 / 上限（px 每秒），决定扩散范围 */
+const SPEED_MIN = 170 * SCALE
+const SPEED_MAX = 400 * SCALE
+/** 下坠重力基准（px 每二次方秒），糖果类与烟花以此为参照 */
+const GRAVITY = 900 * SCALE
+/** 光环线宽，缩到很小后保留 2px 下限，否则会细到看不见 */
+const RING_WIDTH = Math.max(2, 3.4 * SCALE)
+
 interface Particle {
   /** 出场延迟（秒），用于让一簇粒子错峰出现 */
   delay: number
@@ -111,7 +130,7 @@ function createSpark(
   const angle = rand(0, Math.PI * 2)
   let vx = Math.cos(angle) * options.speed
   let vy = Math.sin(angle) * options.speed
-  const gravity = options.gravity ?? 220
+  const gravity = options.gravity ?? GRAVITY * 0.25
   return particle({
     update(dt) {
       vx *= 0.968
@@ -165,15 +184,15 @@ function createRing(
 
 function createHeart(x: number, y: number, color: string, size: number): Particle {
   const angle = rand(0, Math.PI * 2)
-  let vx = Math.cos(angle) * rand(120, 320)
-  let vy = Math.sin(angle) * rand(120, 320) - 170
+  let vx = Math.cos(angle) * rand(SPEED_MIN * 0.8, SPEED_MAX * 0.75)
+  let vy = Math.sin(angle) * rand(SPEED_MIN * 0.8, SPEED_MAX * 0.75) - SPEED_MAX * 0.42
   let rot = rand(-0.4, 0.4)
   const ttl = rand(1.1, 1.7)
   return particle({
     delay: rand(0, 0.1),
     update(dt) {
       vx *= 0.985
-      vy += 960 * dt
+      vy += GRAVITY * dt
       x += vx * dt
       y += vy * dt
       rot += dt * 1.6
@@ -199,8 +218,8 @@ function createHeart(x: number, y: number, color: string, size: number): Particl
 
 function createDonut(x: number, y: number, color: string, size: number): Particle {
   const angle = rand(0, Math.PI * 2)
-  let vx = Math.cos(angle) * rand(110, 280)
-  let vy = Math.sin(angle) * rand(110, 280) - 210
+  let vx = Math.cos(angle) * rand(SPEED_MIN * 0.75, SPEED_MAX * 0.7)
+  let vy = Math.sin(angle) * rand(SPEED_MIN * 0.75, SPEED_MAX * 0.7) - SPEED_MAX * 0.5
   let rot = rand(0, Math.PI * 2)
   const ttl = rand(1.2, 1.8)
   const sprinkles = Array.from({ length: 6 }, () => ({
@@ -212,7 +231,7 @@ function createDonut(x: number, y: number, color: string, size: number): Particl
     delay: rand(0, 0.1),
     update(dt) {
       vx *= 0.985
-      vy += 960 * dt
+      vy += GRAVITY * dt
       x += vx * dt
       y += vy * dt
       rot += dt * 2
@@ -246,17 +265,17 @@ function createDonut(x: number, y: number, color: string, size: number): Particl
 function createSprinkle(x: number, y: number): Particle {
   const color = pick(CANDY_COLORS, '#ffd166')
   const angle = rand(0, Math.PI * 2)
-  let vx = Math.cos(angle) * rand(160, 380)
-  let vy = Math.sin(angle) * rand(160, 380) - 230
+  let vx = Math.cos(angle) * rand(SPEED_MIN * 0.9, SPEED_MAX)
+  let vy = Math.sin(angle) * rand(SPEED_MIN * 0.9, SPEED_MAX) - SPEED_MAX * 0.55
   let rot = rand(0, Math.PI * 2)
   const ttl = rand(0.9, 1.5)
-  const width = rand(2.6, 4)
-  const height = rand(7, 12)
+  const width = rand(SMALL_SIZE * 0.7, SMALL_SIZE * 1.1)
+  const height = rand(SMALL_SIZE * 2, SMALL_SIZE * 3.3)
   return particle({
     delay: rand(0, 0.12),
     update(dt) {
       vx *= 0.99
-      vy += 1080 * dt
+      vy += GRAVITY * 1.12 * dt
       x += vx * dt
       y += vy * dt
       rot += dt * 6
@@ -279,10 +298,10 @@ function createSprinkle(x: number, y: number): Particle {
 
 function createBubble(x: number, y: number, color: string): Particle {
   const angle = rand(0, Math.PI * 2)
-  const distance = rand(50, 150)
+  const distance = rand(REACH * 0.3, REACH * 0.85)
   const targetX = x + Math.cos(angle) * distance
   const targetY = y + Math.sin(angle) * distance
-  const maxRadius = rand(15, 28)
+  const maxRadius = rand(BASE_SIZE * 1.1, BASE_SIZE * 1.7)
   const growTime = 0.34
   const holdTime = rand(0.12, 0.3)
   const total = growTime + holdTime
@@ -297,10 +316,10 @@ function createBubble(x: number, y: number, color: string): Particle {
           push(
             createSpark(targetX, targetY, {
               color,
-              size: rand(1.8, 3.4),
-              speed: rand(180, 420),
+              size: rand(SMALL_SIZE * 0.6, SMALL_SIZE * 1.1),
+              speed: rand(SPEED_MIN, SPEED_MAX * 0.9),
               ttl: rand(0.35, 0.7),
-              gravity: 520,
+              gravity: GRAVITY * 0.55,
             }),
           )
         }
@@ -346,21 +365,21 @@ function createBubble(x: number, y: number, color: string): Particle {
 
 function createPetal(x: number, y: number, color: string): Particle {
   const angle = rand(0, Math.PI * 2)
-  const speed = rand(150, 320)
+  const speed = rand(SPEED_MIN * 1.05, SPEED_MAX * 0.95)
   let vx = Math.cos(angle) * speed
-  let vy = Math.sin(angle) * speed - 60
+  let vy = Math.sin(angle) * speed - SPEED_MAX * 0.15
   let rot = rand(0, Math.PI * 2)
   const spin = rand(-2.2, 2.2)
   const ttl = rand(2.4, 3.6)
-  const size = rand(8, 13)
+  const size = rand(BASE_SIZE * 0.7, BASE_SIZE * 1.1)
   const swayPhase = rand(0, Math.PI * 2)
   const swaySpeed = rand(1.6, 3.2)
   return particle({
     delay: rand(0, 0.25),
     update(dt) {
       vx *= 0.985
-      vy = vy * 0.985 + 55 * dt
-      const sway = Math.sin(this.age * swaySpeed + swayPhase) * 34
+      vy = vy * 0.985 + GRAVITY * 0.06 * dt
+      const sway = Math.sin(this.age * swaySpeed + swayPhase) * REACH * 0.2
       x += (vx + sway) * dt
       y += vy * dt
       rot += spin * dt
@@ -389,9 +408,9 @@ function createPetal(x: number, y: number, color: string): Particle {
 // ---------- 赛博故障块 ----------
 
 function createGlitch(x: number, y: number, color: string): Particle {
-  const width = rand(18, 64)
-  const height = rand(2, 5)
-  const offsetY = rand(-70, 70)
+  const width = rand(REACH * 0.15, REACH * 0.5)
+  const height = rand(SMALL_SIZE * 0.6, SMALL_SIZE * 1.4)
+  const offsetY = rand(-REACH * 0.28, REACH * 0.28)
   const ttl = rand(0.3, 0.6)
   return particle({
     delay: rand(0, 0.08),
@@ -399,7 +418,7 @@ function createGlitch(x: number, y: number, color: string): Particle {
       if (this.age > ttl) this.dead = true
     },
     draw(ctx) {
-      const jitter = Math.sin(this.age * 60 + offsetY) * 12
+      const jitter = Math.sin(this.age * 60 + offsetY) * SMALL_SIZE * 1.6
       ctx.save()
       ctx.globalAlpha = 0.85 * Math.max(1 - this.age / ttl, 0)
       ctx.fillStyle = color
@@ -417,18 +436,18 @@ function repeat(count: number, factory: () => ParticleFactory): ParticleFactory[
 
 const EFFECT_SPAWNERS: Record<ConcreteEffect, ParticleFactory[]> = {
   star: [
-    (x, y) => createRing(x, y, { color: '#ffe066', radius: rand(120, 190), ttl: 0.6, width: 4 }),
+    (x, y) => createRing(x, y, { color: '#ffe066', radius: rand(REACH * 0.7, REACH * 0.95), ttl: 0.6, width: RING_WIDTH }),
     ...repeat(
       8,
       () => (x, y) =>
         createStar(x, y, {
           points: 4,
-          size: rand(14, 22),
+          size: rand(BASE_SIZE, BASE_SIZE * 1.35),
           color: pick(STAR_COLORS, '#ffe066'),
-          speed: rand(200, 390),
+          speed: rand(SPEED_MIN, SPEED_MAX),
           spin: rand(-3.4, 3.4),
           ttl: rand(1.1, 1.8),
-          glow: 20,
+          glow: BASE_SIZE * 1.9,
         }),
     ),
     ...repeat(
@@ -436,12 +455,12 @@ const EFFECT_SPAWNERS: Record<ConcreteEffect, ParticleFactory[]> = {
       () => (x, y) =>
         createStar(x, y, {
           points: 5,
-          size: rand(10, 16),
+          size: rand(BASE_SIZE * 0.75, BASE_SIZE * 1.05),
           color: pick(STAR_COLORS, '#ffffff'),
-          speed: rand(260, 470),
+          speed: rand(SPEED_MIN * 1.2, SPEED_MAX * 1.15),
           spin: rand(-5, 5),
           ttl: rand(1, 1.6),
-          glow: 18,
+          glow: BASE_SIZE * 1.7,
         }),
     ),
     ...repeat(
@@ -449,10 +468,10 @@ const EFFECT_SPAWNERS: Record<ConcreteEffect, ParticleFactory[]> = {
       () => (x, y) =>
         createSpark(x, y, {
           color: pick(STAR_COLORS, '#fff3b0'),
-          size: rand(2, 3.6),
-          speed: rand(260, 540),
+          size: rand(SMALL_SIZE * 0.65, SMALL_SIZE),
+          speed: rand(SPEED_MIN * 1.15, SPEED_MAX * 1.3),
           ttl: rand(0.6, 1.1),
-          gravity: 40,
+          gravity: GRAVITY * 0.045,
         }),
     ),
   ],
@@ -460,14 +479,16 @@ const EFFECT_SPAWNERS: Record<ConcreteEffect, ParticleFactory[]> = {
   candy: [
     ...repeat(
       7,
-      () => (x, y) => createHeart(x, y, pick(CANDY_COLORS, '#ff5d8f'), rand(11, 18)),
+      () => (x, y) =>
+        createHeart(x, y, pick(CANDY_COLORS, '#ff5d8f'), rand(BASE_SIZE * 0.95, BASE_SIZE * 1.3)),
     ),
     ...repeat(
       6,
-      () => (x, y) => createDonut(x, y, pick(CANDY_COLORS, '#ffd166'), rand(12, 19)),
+      () => (x, y) =>
+        createDonut(x, y, pick(CANDY_COLORS, '#ffd166'), rand(BASE_SIZE * 0.95, BASE_SIZE * 1.35)),
     ),
     ...repeat(22, () => (x, y) => createSprinkle(x, y)),
-    (x, y) => createRing(x, y, { color: '#ff9ebb', radius: rand(80, 140), ttl: 0.5, width: 3 }),
+    (x, y) => createRing(x, y, { color: '#ff9ebb', radius: rand(REACH * 0.5, REACH * 0.8), ttl: 0.5, width: RING_WIDTH }),
   ],
 
   bubble: [
@@ -475,7 +496,7 @@ const EFFECT_SPAWNERS: Record<ConcreteEffect, ParticleFactory[]> = {
       14,
       () => (x, y) => createBubble(x, y, pick(BUBBLE_COLORS, '#5a87ff')),
     ),
-    (x, y) => createRing(x, y, { color: '#ffffff', radius: rand(70, 130), ttl: 0.55, width: 2 }),
+    (x, y) => createRing(x, y, { color: '#ffffff', radius: rand(REACH * 0.45, REACH * 0.75), ttl: 0.55, width: RING_WIDTH * 0.8 }),
   ],
 
   sakura: [
@@ -488,25 +509,25 @@ const EFFECT_SPAWNERS: Record<ConcreteEffect, ParticleFactory[]> = {
       () => (x, y) =>
         createSpark(x, y, {
           color: pick(SAKURA_COLORS, '#ffe3ec'),
-          size: rand(1.8, 3),
-          speed: rand(120, 260),
+          size: rand(SMALL_SIZE * 0.55, SMALL_SIZE * 0.9),
+          speed: rand(SPEED_MIN * 0.6, SPEED_MAX * 0.6),
           ttl: rand(0.7, 1.2),
-          gravity: 30,
+          gravity: GRAVITY * 0.035,
         }),
     ),
   ],
 
   festival: [
-    (x, y) => createRing(x, y, { color: '#00fff9', radius: rand(160, 240), ttl: 0.65, width: 5 }),
+    (x, y) => createRing(x, y, { color: '#00fff9', radius: rand(REACH * 0.95, REACH * 1.25), ttl: 0.65, width: RING_WIDTH * 1.3 }),
     ...repeat(
       34,
       () => (x, y) =>
         createSpark(x, y, {
           color: pick(FESTIVAL_COLORS, '#ff1461'),
-          size: rand(2.4, 4.6),
-          speed: rand(300, 640),
+          size: rand(SMALL_SIZE * 0.7, SMALL_SIZE * 1.2),
+          speed: rand(SPEED_MIN * 1.2, SPEED_MAX * 1.4),
           ttl: rand(1, 1.9),
-          gravity: 160,
+          gravity: GRAVITY * 0.18,
         }),
     ),
     ...repeat(
@@ -514,12 +535,12 @@ const EFFECT_SPAWNERS: Record<ConcreteEffect, ParticleFactory[]> = {
       () => (x, y) =>
         createStar(x, y, {
           points: 4,
-          size: rand(10, 17),
+          size: rand(BASE_SIZE * 0.7, BASE_SIZE * 1.05),
           color: pick(FESTIVAL_COLORS, '#fbf38c'),
-          speed: rand(180, 420),
+          speed: rand(SPEED_MIN, SPEED_MAX),
           spin: rand(-6, 6),
           ttl: rand(0.8, 1.4),
-          glow: 22,
+          glow: BASE_SIZE * 2,
         }),
     ),
     ...repeat(
