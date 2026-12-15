@@ -10,6 +10,7 @@ import {
 import { uploadFiles } from '@/api/file'
 import { useUiStore } from '@/stores/ui'
 import { useUserStore } from '@/stores/user'
+import { useUserLink } from '@/composables/useUserLink'
 import { formatNumber, initialOf } from '@/utils/format'
 import type { CommentItem, CommentThread } from '@/types'
 
@@ -31,6 +32,7 @@ const route = useRoute()
 const router = useRouter()
 const ui = useUiStore()
 const userStore = useUserStore()
+const { userPath, openUser } = useUserLink()
 
 const comments = ref<CommentThread[]>([])
 /** 后端口径：顶级评论条数，不含回复 */
@@ -575,14 +577,25 @@ onMounted(() => load(true))
 
     <ul v-else class="comment-list">
       <li v-for="item in comments" :key="item.id" :data-cid="item.id" class="comment">
-        <span class="avatar sm">
+        <a
+          class="avatar sm avatar-link"
+          href="javascript:void(0)"
+          :title="`查看 ${item.user?.name || 'TA'} 的主页`"
+          @click.prevent="openUser(item.userId)"
+        >
           <img v-if="item.user?.avatar" :src="item.user.avatar" :alt="item.user.name" />
           <template v-else>{{ initialOf(item.user?.name || '匿') }}</template>
-        </span>
+        </a>
 
         <div class="comment-body" @click="onCommentClick($event, item)">
           <div class="meta">
-            <span class="name">{{ item.user?.name || '匿名用户' }}</span>
+            <a
+              class="name name-link"
+              href="javascript:void(0)"
+              :title="`查看 ${item.user?.name || 'TA'} 的主页`"
+              @click.prevent="openUser(item.userId)"
+              >{{ item.user?.name || '匿名用户' }}</a
+            >
             <span v-if="item.userId === authorId" class="badge-author">作者</span>
           </div>
 
@@ -619,14 +632,25 @@ onMounted(() => load(true))
               :data-cid="reply.id"
               class="reply"
             >
-              <span class="avatar xs">
+              <a
+                class="avatar xs avatar-link"
+                href="javascript:void(0)"
+                :title="`查看 ${reply.user?.name || 'TA'} 的主页`"
+                @click.prevent="openUser(reply.userId)"
+              >
                 <img v-if="reply.user?.avatar" :src="reply.user.avatar" :alt="reply.user.name" />
                 <template v-else>{{ initialOf(reply.user?.name || '匿') }}</template>
-              </span>
+              </a>
 
               <div class="reply-body" @click="onCommentClick($event, reply)">
                 <div class="meta">
-                  <span class="name">{{ reply.user?.name || '匿名用户' }}</span>
+                  <a
+                    class="name name-link"
+                    href="javascript:void(0)"
+                    :title="`查看 ${reply.user?.name || 'TA'} 的主页`"
+                    @click.prevent="openUser(reply.userId)"
+                    >{{ reply.user?.name || '匿名用户' }}</a
+                  >
                   <span v-if="reply.userId === authorId" class="badge-author">作者</span>
                 </div>
 
@@ -898,6 +922,29 @@ onMounted(() => load(true))
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* 头像 / 昵称可点：进对方主页（点到自己则进个人中心） */
+.avatar-link {
+  transition:
+    box-shadow 0.2s ease,
+    transform 0.2s ease;
+}
+
+.avatar-link:hover {
+  box-shadow: 0 0 0 2px var(--coral-tint);
+  transform: translateY(-1px);
+}
+
+.name-link {
+  color: inherit;
+  text-decoration: none;
+  transition: color 0.18s ease;
+}
+
+.name-link:hover {
+  color: var(--coral-dark);
+  text-decoration: underline;
 }
 
 /* 发布框：头像 + 卡片式输入区 */

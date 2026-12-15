@@ -4,6 +4,7 @@ import { createFeedbackReply, getFeedbackReplies } from '@/api/feedback'
 import { useUiStore } from '@/stores/ui'
 import { FEEDBACK_STATUS_LABELS, FEEDBACK_TYPE_LABELS } from '@/constants/feedback'
 import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
+import { useUserLink } from '@/composables/useUserLink'
 import { formatDate, initialOf } from '@/utils/format'
 import type { FeedbackListItem, FeedbackReply } from '@/types'
 
@@ -13,6 +14,7 @@ const props = defineProps<{ feedback: FeedbackListItem | null }>()
 const emit = defineEmits<{ close: []; updated: [] }>()
 
 const ui = useUiStore()
+const { openUser } = useUserLink()
 
 const replies = ref<FeedbackReply[]>([])
 const total = ref(0)
@@ -279,7 +281,15 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                 {{ statusLabel(feedback!.status) }}
               </span>
               <span v-if="feedback?.user" class="quote-user">
-                来自 {{ feedback.user.name }} · {{ formatDate(feedback.createdAt, true) }}
+                来自
+                <a
+                  class="quote-user-link"
+                  href="javascript:void(0)"
+                  :title="`查看 ${feedback.user.name} 的主页`"
+                  @click.prevent="openUser(feedback.userId)"
+                  >{{ feedback.user.name }}</a
+                >
+                · {{ formatDate(feedback.createdAt, true) }}
               </span>
             </div>
             <h3 class="quote-title">{{ feedback?.title }}</h3>
@@ -306,18 +316,29 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                 :data-reply-id="thread.root.id"
                 class="comment"
               >
-                <span class="avatar sm">
+                <a
+                  class="avatar sm avatar-link"
+                  href="javascript:void(0)"
+                  :title="`查看 ${thread.root.user?.name ?? 'TA'} 的主页`"
+                  @click.prevent="openUser(thread.root.user?.id)"
+                >
                   <img
                     v-if="thread.root.user?.avatar"
                     :src="thread.root.user.avatar"
                     :alt="thread.root.user?.name"
                   />
                   <template v-else>{{ initialOf(thread.root.user?.name ?? '') }}</template>
-                </span>
+                </a>
 
                 <div class="comment-body">
                   <div class="meta">
-                    <span class="name">{{ thread.root.user?.name ?? '匿名用户' }}</span>
+                    <a
+                      class="name name-link"
+                      href="javascript:void(0)"
+                      :title="`查看 ${thread.root.user?.name ?? 'TA'} 的主页`"
+                      @click.prevent="openUser(thread.root.user?.id)"
+                      >{{ thread.root.user?.name ?? '匿名用户' }}</a
+                    >
                     <span v-if="thread.root.isAdmin" class="badge-author">官方</span>
                   </div>
 
@@ -341,18 +362,29 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                       :data-reply-id="entry.reply.id"
                       class="reply"
                     >
-                      <span class="avatar xs">
+                      <a
+                        class="avatar xs avatar-link"
+                        href="javascript:void(0)"
+                        :title="`查看 ${entry.reply.user?.name ?? 'TA'} 的主页`"
+                        @click.prevent="openUser(entry.reply.user?.id)"
+                      >
                         <img
                           v-if="entry.reply.user?.avatar"
                           :src="entry.reply.user.avatar"
                           :alt="entry.reply.user?.name"
                         />
                         <template v-else>{{ initialOf(entry.reply.user?.name ?? '') }}</template>
-                      </span>
+                      </a>
 
                       <div class="reply-body">
                         <div class="meta">
-                          <span class="name">{{ entry.reply.user?.name ?? '匿名用户' }}</span>
+                          <a
+                            class="name name-link"
+                            href="javascript:void(0)"
+                            :title="`查看 ${entry.reply.user?.name ?? 'TA'} 的主页`"
+                            @click.prevent="openUser(entry.reply.user?.id)"
+                            >{{ entry.reply.user?.name ?? '匿名用户' }}</a
+                          >
                           <span v-if="entry.reply.isAdmin" class="badge-author">官方</span>
                         </div>
 
@@ -645,6 +677,39 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* 头像 / 昵称可点：进对方主页（点到自己则进个人中心） */
+.avatar-link {
+  transition:
+    box-shadow 0.2s ease,
+    transform 0.2s ease;
+}
+
+.avatar-link:hover {
+  box-shadow: 0 0 0 2px var(--coral-tint);
+  transform: translateY(-1px);
+}
+
+.name-link {
+  color: inherit;
+  text-decoration: none;
+  transition: color 0.18s ease;
+}
+
+.name-link:hover {
+  color: var(--coral-dark);
+  text-decoration: underline;
+}
+
+.quote-user-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.quote-user-link:hover {
+  color: var(--coral-dark);
+  text-decoration: underline;
 }
 
 .comment-body,

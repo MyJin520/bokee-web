@@ -49,11 +49,18 @@ function go(path: string) {
     <!-- 作者卡片 -->
     <div class="card-widget card-info">
       <div class="is-center">
-        <div class="avatar-img">
-          <img v-if="avatarUrl" :src="avatarUrl" :alt="displayName" />
-          <span v-else class="avatar-text">{{ initialOf(displayName) }}</span>
-        </div>
-        <div class="author-info__name">{{ displayName }}</div>
+        <a
+          class="author-entry"
+          href="javascript:void(0)"
+          :title="userStore.isLoggedIn ? '进入个人中心' : '登录后进入个人中心'"
+          @click="go(userStore.isLoggedIn ? '/profile' : '/login')"
+        >
+          <div class="avatar-img">
+            <img v-if="avatarUrl" :src="avatarUrl" :alt="displayName" />
+            <span v-else class="avatar-text">{{ initialOf(displayName) }}</span>
+          </div>
+          <div class="author-info__name">{{ displayName }}</div>
+        </a>
         <div class="author-info__description">{{ description }}</div>
       </div>
       <div class="card-info-data site-data is-center">
@@ -191,6 +198,34 @@ function go(path: string) {
 </template>
 
 <style scoped>
+/* 头像 + 昵称整体可点，进入个人中心 */
+.author-entry {
+  display: block;
+  width: fit-content;
+  margin: 0 auto;
+  color: inherit;
+  text-decoration: none;
+}
+
+.author-entry .avatar-img {
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.author-entry:hover .avatar-img,
+.author-entry:focus-visible .avatar-img {
+  transform: scale(1.05);
+  box-shadow: 0 6px 16px rgba(73, 177, 245, 0.35);
+}
+
+.author-entry .author-info__name {
+  transition: color 0.25s ease;
+}
+
+.author-entry:hover .author-info__name,
+.author-entry:focus-visible .author-info__name {
+  color: var(--btn-bg);
+}
+
 .avatar-img {
   display: grid;
   place-items: center;

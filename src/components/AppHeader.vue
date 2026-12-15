@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useUiStore } from '@/stores/ui'
 import { useImStore } from '@/stores/im'
+import { EFFECT_OPTIONS, useEffectStore, type EffectKey } from '@/stores/effects'
 import FeedbackModal from '@/components/FeedbackModal.vue'
 
 const router = useRouter()
@@ -11,7 +12,11 @@ const route = useRoute()
 const userStore = useUserStore()
 const ui = useUiStore()
 const imStore = useImStore()
+const effectsStore = useEffectStore()
 const menuOpen = ref(false)
+/** 「更多」里的点击特效选择面板 */
+const effectMenuOpen = ref(false)
+const effectMenuRef = ref<HTMLElement | null>(null)
 /** 反馈弹窗开关：头部「反馈」按钮直接唤起提交表单 */
 const feedbackOpen = ref(false)
 /** 是否已滚过首屏头图：滚过后导航由透明转为白色吸顶条 */
@@ -70,6 +75,29 @@ function isActive(item: NavItem) {
   return item.match(route.path)
 }
 
+/** 头像 / 昵称直达个人中心（未登录先去登录） */
+function enterProfile() {
+  menuOpen.value = false
+  go(userStore.isLoggedIn ? '/profile' : '/login')
+}
+
+/** 切换点击特效并给出反馈 */
+function selectEffect(key: EffectKey) {
+  effectsStore.setEffect(key)
+  effectMenuOpen.value = false
+  const label = EFFECT_OPTIONS.find((option) => option.key === key)?.label ?? ''
+  if (key === 'off') ui.toast('点击特效已关闭')
+  else ui.toast(`点击特效：${label}`)
+}
+
+/** 点击面板外部时收起 */
+function onDocumentPointerDown(event: MouseEvent) {
+  if (!effectMenuOpen.value) return
+  const panel = effectMenuRef.value
+  if (panel && event.target instanceof Node && panel.contains(event.target)) return
+  effectMenuOpen.value = false
+}
+
 function onScroll() {
   scrolled.value = window.scrollY > 60
 }
@@ -111,11 +139,13 @@ async function logout() {
 
 onMounted(() => {
   window.addEventListener('scroll', onScroll, { passive: true })
+  document.addEventListener('mousedown', onDocumentPointerDown)
   onScroll()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', onScroll)
+  document.removeEventListener('mousedown', onDocumentPointerDown)
 })
 
 // 切换页面后菜单自动收起
@@ -157,6 +187,36 @@ watch(
               <span>搜索</span>
             </a>
           </span>
+          <span ref="effectMenuRef" class="menus_item nav-more" :class="{ active: effectMenuOpen }">
+            <a
+              class="site-page"
+              href="javascript:void(0)"
+              title="点击特效"
+              @click="effectMenuOpen = !effectMenuOpen"
+            >
+              <i class="fas fa-wand-magic-sparkles fa-fw"></i>
+              <span>更多</span>
+              <i class="fas fa-angle-down nav-more-arrow"></i>
+            </a>
+            <div v-if="effectMenuOpen" class="effect-panel">
+              <div class="effect-panel-title">点击特效</div>
+              <a
+                v-for="option in EFFECT_OPTIONS"
+                :key="option.key"
+                class="effect-option"
+                :class="{ active: effectsStore.current === option.key }"
+                href="javascript:void(0)"
+                @click="selectEffect(option.key)"
+              >
+                <i :class="option.icon"></i>
+                <span class="effect-option-text">
+                  <strong>{{ option.label }}</strong>
+                  <em>{{ option.desc }}</em>
+                </span>
+                <i v-if="effectsStore.current === option.key" class="fas fa-check effect-check"></i>
+              </a>
+            </div>
+          </span>
           <template v-if="userStore.isLoggedIn">
             <span class="menus_item">
               <a
@@ -181,7 +241,12 @@ watch(
               </a>
             </span>
             <span class="menus_item">
-              <a class="site-page nav-account" href="javascript:void(0)" @click="go('/profile')">
+              <a
+                class="site-page nav-account"
+                href="javascript:void(0)"
+                title="进入个人中心"
+                @click="enterProfile"
+              >
                 <span class="nav-avatar">
                   <img v-if="avatarUrl" :src="avatarUrl" :alt="displayName" />
                   <template v-else>{{ displayName.slice(0, 1) }}</template>
@@ -214,10 +279,15 @@ watch(
     <div id="sidebar">
       <div id="menu-mask" :style="{ display: menuOpen ? 'block' : 'none' }" @click="menuOpen = false"></div>
       <div id="sidebar-menus" :class="{ open: menuOpen }">
-        <div class="avatar-img is-center">
+        <a
+          class="avatar-img is-center"
+          href="javascript:void(0)"
+          :title="userStore.isLoggedIn ? '进入个人中心' : '登录'"
+          @click="enterProfile"
+        >
           <img v-if="avatarUrl" :src="avatarUrl" :alt="displayName" />
           <i v-else class="fas fa-user"></i>
-        </div>
+        </a>
         <div class="sidebar-site-data site-data is-center">
           <a href="javascript:void(0)" @click="go('/articles')">
             <div class="headline">文章</div>
@@ -311,6 +381,23 @@ watch(
             </div>
           </template>
         </div>
+        <hr class="custom-hr" />
+        <div class="drawer-effect">
+          <div class="drawer-effect-title">点击特效</div>
+          <div class="drawer-effect-list">
+            <a
+              v-for="option in EFFECT_OPTIONS"
+              :key="option.key"
+              class="drawer-effect-item"
+              :class="{ active: effectsStore.current === option.key }"
+              href="javascript:void(0)"
+              @click="selectEffect(option.key)"
+            >
+              <i :class="option.icon"></i>
+              <span>{{ option.label }}</span>
+            </a>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -388,7 +475,9 @@ watch(
 
 .site-page {
   position: relative;
-  display: inline-flex;
+  /* 用块级 flex 而不是 inline-flex：inline-flex 的基线取首个子项的基线，
+     头像这种无文字的子项会把整块往上顶，导致头像/昵称比旁边文字高一截 */
+  display: flex;
   align-items: center;
   gap: 5px;
   padding-bottom: 4px;
@@ -493,6 +582,13 @@ watch(
   object-fit: cover;
 }
 
+/* 头像 26px 的圆比旁边文字的行盒高，昵称与圆在同一 flex 行内居中，
+   整体与导航项共用一条中心线，不需要额外的位移补偿 */
+.nav-account .nav-avatar,
+.nav-account .nav-name {
+  align-self: center;
+}
+
 .nav-name {
   max-width: 96px;
   overflow: hidden;
@@ -519,6 +615,159 @@ watch(
 
 #toggle-menu .site-page {
   font-size: 1.1em;
+}
+
+/* ---------- 「更多」下拉：点击特效选择 ---------- */
+.nav-more {
+  position: relative;
+}
+
+.nav-more.active::after,
+.nav-more:hover::after {
+  width: 100%;
+}
+
+.nav-more-arrow {
+  margin-left: 3px;
+  font-size: 0.75em;
+  transition: transform 0.25s ease;
+}
+
+.nav-more.active .nav-more-arrow {
+  transform: rotate(180deg);
+}
+
+.effect-panel {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: 0;
+  z-index: 1300;
+  width: 268px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--card-bg, #fff);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+  color: var(--font-color, #4c4948);
+  text-align: left;
+  text-shadow: none;
+  font-weight: 400;
+}
+
+.effect-panel::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  right: 22px;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: inherit;
+  transform: rotate(45deg);
+}
+
+.effect-panel-title {
+  padding: 2px 10px 8px;
+  color: var(--second-text-color, #858585);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.effect-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  text-decoration: none;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.effect-option::after {
+  display: none;
+}
+
+.effect-option > i:first-child {
+  width: 16px;
+  flex: 0 0 16px;
+  text-align: center;
+  color: var(--btn-bg, #49b1f5);
+  font-size: 14px;
+}
+
+.effect-option-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.effect-option-text strong {
+  font-weight: 600;
+}
+
+.effect-option-text em {
+  color: var(--second-text-color, #858585);
+  font-size: 11px;
+  font-style: normal;
+}
+
+.effect-option:hover {
+  background: rgba(73, 177, 245, 0.1);
+}
+
+.effect-option.active {
+  background: rgba(73, 177, 245, 0.14);
+  color: var(--btn-bg, #49b1f5);
+}
+
+.effect-option.active .effect-option-text em {
+  color: inherit;
+  opacity: 0.75;
+}
+
+.effect-check {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+/* 移动端抽屉里的特效选择 */
+.drawer-effect {
+  padding: 4px 14px 18px;
+}
+
+.drawer-effect-title {
+  margin-bottom: 8px;
+  color: var(--second-text-color, #858585);
+  font-size: 12px;
+}
+
+.drawer-effect-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.drawer-effect-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.1);
+  color: inherit;
+  font-size: 13px;
+}
+
+.drawer-effect-item i {
+  width: 14px;
+  text-align: center;
+}
+
+.drawer-effect-item.active {
+  background: rgba(73, 177, 245, 0.16);
+  color: var(--btn-bg, #49b1f5);
 }
 
 @media screen and (max-width: 1100px) {

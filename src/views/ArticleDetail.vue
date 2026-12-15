@@ -276,7 +276,14 @@ onBeforeRouteUpdate((to) => {
             <span class="post-meta-separator">|</span>
             <span class="post-meta-author">
               <i class="fas fa-user post-meta-icon"></i>
-              {{ article.author?.name || '匿名作者' }}
+              <a
+                class="post-meta-author-link"
+                href="javascript:void(0)"
+                :title="isOwner ? '进入个人中心' : `查看 ${article.author?.name || '作者'} 的主页`"
+                @click="router.push(isOwner ? '/profile' : `/user/${article.userId}`)"
+              >
+                {{ article.author?.name || '匿名作者' }}
+              </a>
             </span>
             <span class="post-meta-separator">|</span>
             <span class="post-meta-view">
@@ -352,6 +359,7 @@ onBeforeRouteUpdate((to) => {
         </div>
 
         <aside class="aside-content" id="aside-content">
+          <div class="sticky_layout">
           <!-- 目录 -->
           <div v-if="toc.length > 1" class="card-widget card-toc" id="card-toc">
             <div class="item-headline">
@@ -382,15 +390,21 @@ onBeforeRouteUpdate((to) => {
           <!-- 作者卡片 -->
           <div class="card-widget card-info">
             <div class="is-center">
-              <div class="avatar-img">
-                <img
-                  v-if="article.author?.avatar"
-                  :src="article.author.avatar"
-                  :alt="article.author.name"
-                />
-                <span v-else class="avatar-text">{{ initialOf(article.author?.name || '作') }}</span>
-              </div>
-              <div class="author-info__name">{{ article.author?.name || '匿名作者' }}</div>
+              <router-link
+                class="author-entry"
+                :to="isOwner ? '/profile' : `/user/${article.userId}`"
+                :title="isOwner ? '进入个人中心' : `查看 ${article.author?.name || '作者'} 的主页`"
+              >
+                <div class="avatar-img">
+                  <img
+                    v-if="article.author?.avatar"
+                    :src="article.author.avatar"
+                    :alt="article.author.name"
+                  />
+                  <span v-else class="avatar-text">{{ initialOf(article.author?.name || '作') }}</span>
+                </div>
+                <div class="author-info__name">{{ article.author?.name || '匿名作者' }}</div>
+              </router-link>
               <div class="author-info__description">认真记录，慢慢表达</div>
             </div>
             <button
@@ -444,6 +458,7 @@ onBeforeRouteUpdate((to) => {
                 </div>
               </div>
             </div>
+          </div>
           </div>
         </aside>
       </main>
@@ -562,6 +577,45 @@ onBeforeRouteUpdate((to) => {
   object-fit: cover;
 }
 
+/* 作者头像 + 昵称整体可点，进入作者主页 / 个人中心 */
+.author-entry {
+  display: block;
+  width: fit-content;
+  margin: 0 auto;
+  color: inherit;
+  text-decoration: none;
+}
+
+.author-entry .avatar-img {
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.author-entry:hover .avatar-img,
+.author-entry:focus-visible .avatar-img {
+  transform: scale(1.05);
+  box-shadow: 0 6px 16px rgba(73, 177, 245, 0.35);
+}
+
+.author-entry .author-info__name {
+  transition: color 0.25s ease;
+}
+
+.author-entry:hover .author-info__name,
+.author-entry:focus-visible .author-info__name {
+  color: var(--btn-bg);
+}
+
+.post-meta-author-link {
+  color: inherit;
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.post-meta-author-link:hover {
+  color: var(--btn-hover-color, var(--btn-bg));
+  text-decoration: underline;
+}
+
 .toc-item--sub {
   padding-left: 16px;
 }
@@ -576,6 +630,44 @@ onBeforeRouteUpdate((to) => {
   display: block;
   width: 100%;
   text-align: center;
+}
+
+/* 右侧栏整体跟随滚动：外层 aside 被 .layout 拉满行高，
+   内层 sticky_layout 在其范围内吸附，顶部让开 60px 固定导航 */
+@media screen and (min-width: 900px) {
+  /* 侧栏压窄一些，正文优先占宽度 */
+  #aside-content {
+    width: 22%;
+  }
+
+  /* 主题里正文写死 74%，配合 22% 的侧栏会剩一条空白，这里让正文补满 */
+  #content-inner > #post {
+    width: 78%;
+  }
+
+  #aside-content .sticky_layout {
+    position: -webkit-sticky;
+    position: sticky;
+    top: 76px;
+    max-height: calc(100vh - 96px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
+  #aside-content .sticky_layout::-webkit-scrollbar {
+    width: 4px;
+  }
+
+  #aside-content .sticky_layout::-webkit-scrollbar-thumb {
+    border-radius: 2px;
+    background: rgba(0, 0, 0, 0.16);
+  }
+
+  #aside-content .sticky_layout::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 
 #page-header #post-info {

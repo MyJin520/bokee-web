@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import type { FeedbackListItem, FeedbackStatus, FeedbackType } from '@/types'
 import { FEEDBACK_STATUS_LABELS, FEEDBACK_TYPE_LABELS } from '@/constants/feedback'
+import { useUserLink } from '@/composables/useUserLink'
 import { formatDate, initialOf } from '@/utils/format'
 
 const props = defineProps<{
@@ -22,6 +23,7 @@ const emit = defineEmits<{
 
 const expanded = ref(false)
 const brokenUrls = ref<string[]>([])
+const { openUser } = useUserLink()
 
 const images = computed(() => props.feedback.images ?? [])
 const needExpand = computed(() => props.feedback.content.length > 140)
@@ -45,13 +47,19 @@ function markBroken(url: string) {
     <div class="card-top">
       <span :class="['type-tag', feedback.type]">{{ typeLabel(feedback.type) }}</span>
       <span :class="['status-pill', feedback.status]">{{ statusLabel(feedback.status) }}</span>
-      <span v-if="showAuthor && feedback.user" class="card-user">
+      <a
+        v-if="showAuthor && feedback.user"
+        class="card-user"
+        href="javascript:void(0)"
+        :title="`查看 ${feedback.user.name} 的主页`"
+        @click.prevent="openUser(feedback.userId)"
+      >
         <span class="user-avatar">
           <img v-if="feedback.user.avatar" :src="feedback.user.avatar" :alt="feedback.user.name" />
           <template v-else>{{ initialOf(feedback.user.name) }}</template>
         </span>
         {{ feedback.user.name }}
-      </span>
+      </a>
       <time class="card-time mono">{{ formatDate(feedback.createdAt, true) }}</time>
     </div>
 
@@ -189,6 +197,17 @@ function markBroken(url: string) {
   margin-left: 4px;
   color: var(--muted);
   font-size: 11px;
+  text-decoration: none;
+  transition: color 0.18s ease;
+}
+
+.card-user:hover {
+  color: var(--coral-dark);
+  text-decoration: underline;
+}
+
+.card-user:hover .user-avatar {
+  box-shadow: 0 0 0 2px var(--coral-tint);
 }
 
 .user-avatar {
@@ -202,6 +221,7 @@ function markBroken(url: string) {
   color: #fff;
   font-size: 9px;
   font-weight: 700;
+  transition: box-shadow 0.2s ease;
 }
 
 .user-avatar img {
