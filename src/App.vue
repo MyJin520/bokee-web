@@ -7,6 +7,7 @@ import { useReactions } from '@/composables/useReactions'
 import AppHeader from '@/components/AppHeader.vue'
 import AppToast from '@/components/AppToast.vue'
 import AppConfirm from '@/components/AppConfirm.vue'
+import ClickFireworks from '@/components/ClickFireworks.vue'
 
 const route = useRoute()
 const userStore = useUserStore()
@@ -62,6 +63,7 @@ watch(
 
     <AppToast />
     <AppConfirm />
+    <ClickFireworks />
   </div>
 </template>
 

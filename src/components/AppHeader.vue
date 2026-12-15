@@ -358,7 +358,7 @@ watch(
   font-size: 1.3em;
   font-weight: bold;
   letter-spacing: 0.02em;
-  text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.15);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45), 0 0 2px rgba(0, 0, 0, 0.3);
 }
 
 .nav-bar:not(.is-clear) #blog-info .site-name {
@@ -395,7 +395,7 @@ watch(
   color: inherit;
   font-size: 0.92em;
   white-space: nowrap;
-  text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.3);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.5), 0 0 2px rgba(0, 0, 0, 0.35);
 }
 
 .nav-bar:not(.is-clear) .site-page {

@@ -6,6 +6,7 @@ import { useUiStore } from '@/stores/ui'
 import type { ArticleListItem } from '@/types'
 import ArticleRow from '@/components/ArticleRow.vue'
 import AsideCards from '@/components/AsideCards.vue'
+import TypewriterText from '@/components/TypewriterText.vue'
 import { formatNumber } from '@/utils/format'
 
 type FilterKey = 'all' | 'top' | 'covered'
@@ -73,8 +74,11 @@ const archiveBuckets = computed<ArchiveBucket[]>(() => {
 })
 
 const heroStyle = {
-  backgroundImage: 'url(/img/hero.jpg)',
+  backgroundImage: 'url(/img/mc_background.jpg)',
 }
+
+/** 首屏副标题：打字机循环打出的两句话 */
+const typewriterLines = ['慢下来，记录身边的生活。', '也许在某一时刻，有人做着与你相同的瞬间。']
 
 async function loadArticles() {
   loading.value = true
@@ -147,7 +151,7 @@ watch(
     <header class="full_page" id="page-header" :style="heroStyle">
       <div id="site-info">
         <h1 id="site-title">BOKEE</h1>
-        <div id="site-subtitle"><span>写给愿意慢下来的人</span></div>
+        <div id="site-subtitle"><TypewriterText :sentences="typewriterLines" /></div>
         <div id="site_social_icons">
           <a class="social-icon" href="https://github.com" target="_blank" rel="noopener" title="Github">
             <i class="fab fa-github"></i>

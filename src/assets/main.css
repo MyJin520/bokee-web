@@ -751,3 +751,28 @@ img {
     font-size: 1.43em;
   }
 }
+
+/* 首屏头图：不压暗、不加渐变罩，保留图片原本的干净色彩；靠文字投影保证白色标题的对比度 */
+#page-header.full_page:not(.not-top-img):before {
+  background-color: transparent;
+}
+
+#page-header.full_page #site-title {
+  text-shadow:
+    0 0 1px rgba(0, 0, 0, 0.7),
+    0 0 3px rgba(0, 0, 0, 0.6),
+    0 2px 8px rgba(0, 0, 0, 0.6),
+    0 6px 22px rgba(0, 0, 0, 0.45);
+}
+
+#page-header.full_page #site-subtitle {
+  color: #fff;
+}
+
+#page-header.full_page #site-subtitle,
+#page-header.full_page #site_social_icons {
+  text-shadow:
+    0 0 1px rgba(0, 0, 0, 0.65),
+    0 0 3px rgba(0, 0, 0, 0.5),
+    0 2px 10px rgba(0, 0, 0, 0.55);
+}

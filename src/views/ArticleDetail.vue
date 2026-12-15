@@ -44,7 +44,7 @@ const isOwner = computed(
 const followedAuthor = computed(() => (article.value ? isFollowed(article.value.userId) : false))
 const bannerStyle = computed(() => {
   const cover = article.value?.cover && !coverFailed.value ? article.value.cover : ''
-  return { backgroundImage: `url(${cover || '/img/hero.jpg'})` }
+  return { backgroundImage: `url(${cover || '/img/mc_background.jpg'})` }
 })
 const dateLabel = computed(() => (article.value?.createdAt || '').slice(0, 10))
 

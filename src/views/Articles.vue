@@ -77,7 +77,7 @@ const archiveBuckets = computed(() => {
 })
 
 const heroStyle = {
-  backgroundImage: 'url(/img/hero.jpg)',
+  backgroundImage: 'url(/img/mc_background.jpg)',
 }
 
 async function loadArticles() {
