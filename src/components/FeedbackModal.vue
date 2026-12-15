@@ -330,7 +330,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .panel-title {
   margin: 10px 0 6px;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: 30px;
   font-weight: 500;
 }
@@ -415,7 +415,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .counter {
   margin: 6px 0 0;
   color: var(--muted);
-  font-family: 'DM Mono', monospace;
+  font-family: consolas, Menlo, monospace;
   font-size: 10px;
   text-align: right;
 }

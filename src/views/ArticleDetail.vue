@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { getArticleInfo, deleteArticle, getUserArticleList } from '@/api/article'
 import { useUserStore } from '@/stores/user'
@@ -7,8 +7,14 @@ import { useUiStore } from '@/stores/ui'
 import { useReactions } from '@/composables/useReactions'
 import CommentSection from '@/components/CommentSection.vue'
 import { renderMarkdown } from '@/utils/markdown'
-import { formatDate, formatShortDate, formatNumber, initialOf } from '@/utils/format'
+import { formatNumber, initialOf } from '@/utils/format'
 import type { ArticleInfo, ArticleListItem } from '@/types'
+
+interface TocItem {
+  id: string
+  level: number
+  text: string
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -28,16 +34,46 @@ const coverFailed = ref(false)
 const reacting = ref(false)
 /** 评论数，评论区加载完成后回填；null 表示尚未拿到 */
 const commentCount = ref<number | null>(null)
+/** 目录：从正文的 h2 / h3 自动提取 */
+const toc = ref<TocItem[]>([])
+const activeToc = ref('')
 
 const isOwner = computed(
   () => Boolean(article.value) && userStore.userInfo?.id === article.value?.userId,
 )
 const followedAuthor = computed(() => (article.value ? isFollowed(article.value.userId) : false))
+const bannerStyle = computed(() => {
+  const cover = article.value?.cover && !coverFailed.value ? article.value.cover : ''
+  return { backgroundImage: `url(${cover || '/img/hero.jpg'})` }
+})
+const dateLabel = computed(() => (article.value?.createdAt || '').slice(0, 10))
 
 watch(article, async (val) => {
   renderedContent.value = val?.content ? await renderMarkdown(val.content) : ''
+  ui.setPageHasHero(Boolean(val))
   if (val?.userId) fetchAuthorArticles(val.userId, val.id)
+  await nextTick()
+  buildToc()
 })
+
+/** 给正文章节补锚点并生成目录 */
+function buildToc() {
+  const container = document.querySelector('.detail-content')
+  if (!container) {
+    toc.value = []
+    return
+  }
+  const headings = Array.from(container.querySelectorAll('h2, h3')) as HTMLElement[]
+  const items: TocItem[] = headings.map((heading, index) => {
+    if (!heading.id) heading.id = `section-${index + 1}`
+    return {
+      id: heading.id,
+      level: heading.tagName === 'H2' ? 2 : 3,
+      text: heading.textContent || '',
+    }
+  })
+  toc.value = items
+}
 
 /** 未登录时提示并跳转登录页 */
 function requireLogin(): boolean {
@@ -140,6 +176,26 @@ function onCommentCount(count: number) {
   commentCount.value = count
 }
 
+/** 目录点击：滚动到对应章节，避开固定导航 */
+function scrollToSection(id: string) {
+  const target = document.getElementById(id)
+  if (!target) return
+  const top = target.getBoundingClientRect().top + window.scrollY - 80
+  window.scrollTo({ top, behavior: 'smooth' })
+  activeToc.value = id
+}
+
+/** 滚动时高亮当前阅读到的章节 */
+function onScroll() {
+  if (!toc.value.length) return
+  let current = toc.value[0]?.id ?? ''
+  toc.value.forEach((item) => {
+    const el = document.getElementById(item.id)
+    if (el && el.getBoundingClientRect().top <= 120) current = item.id
+  })
+  activeToc.value = current
+}
+
 async function handleDelete() {
   if (!article.value) return
   const ok = await ui.confirm({
@@ -158,7 +214,16 @@ async function handleDelete() {
   }
 }
 
-onMounted(() => fetchArticle(Number(route.params.id)))
+onMounted(() => {
+  fetchArticle(Number(route.params.id))
+  window.addEventListener('scroll', onScroll, { passive: true })
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', onScroll)
+  ui.setPageHasHero(false)
+})
+
 onBeforeRouteUpdate((to) => {
   window.scrollTo({ top: 0 })
   fetchArticle(Number(to.params.id))
@@ -166,417 +231,360 @@ onBeforeRouteUpdate((to) => {
 </script>
 
 <template>
-  <div class="detail-page">
-    <div v-if="loading" class="state-block">
-      <div class="spinner"></div>
-      <p>正在读取文章…</p>
+  <div class="article-page">
+    <div v-if="loading" class="state-card">
+      <div class="state-block">
+        <div class="spinner"></div>
+        <p>正在读取文章…</p>
+      </div>
     </div>
 
-    <div v-else-if="notFound" class="state-block">
-      <p class="state-title">文章不存在</p>
-      <p>它可能已被作者删除，或链接有误。</p>
-      <router-link class="text-button" to="/articles" style="display: inline-block; margin-top: 14px">
-        去文章列表看看 →
-      </router-link>
-    </div>
-
-    <div v-else-if="noPermission" class="state-block">
-      <p class="state-title">无权查看</p>
-      <p>这是一篇私密文章，仅作者本人可以查看。如果你是作者，请先登录后再试。</p>
-      <div style="display: flex; gap: 18px; margin-top: 14px; justify-content: center">
-        <router-link class="text-button" :to="{ path: '/login', query: { redirect: route.fullPath } }">
-          登录后查看 →
+    <div v-else-if="notFound" class="state-card">
+      <div class="state-block">
+        <p class="state-title">文章不存在</p>
+        <p>它可能已被作者删除，或链接有误。</p>
+        <router-link class="text-button" to="/articles" style="display: inline-block; margin-top: 14px">
+          去文章列表看看 →
         </router-link>
-        <router-link class="text-button" to="/articles">去文章列表看看 →</router-link>
+      </div>
+    </div>
+
+    <div v-else-if="noPermission" class="state-card">
+      <div class="state-block">
+        <p class="state-title">无权查看</p>
+        <p>这是一篇私密文章，仅作者本人可以查看。如果你是作者，请先登录后再试。</p>
+        <div class="state-actions">
+          <router-link class="text-button" :to="{ path: '/login', query: { redirect: route.fullPath } }">
+            登录后查看 →
+          </router-link>
+          <router-link class="text-button" to="/articles">去文章列表看看 →</router-link>
+        </div>
       </div>
     </div>
 
     <template v-else-if="article">
-      <div class="detail-layout">
-        <article class="detail-main">
-          <button class="back-link" type="button" @click="router.back()">← 返回</button>
-
-          <header class="detail-header">
-            <span class="tag" v-if="article.isTop">置顶文章</span>
-            <span class="tag tag-muted" v-if="article.isShow === false">私密文章 · 仅自己可见</span>
-            <h1>{{ article.title }}</h1>
-            <div class="detail-meta">
-              <span class="meta-author">
-                <span class="meta-avatar">
-                  <img v-if="article.author?.avatar" :src="article.author.avatar" :alt="article.author.name" />
-                  <template v-else>{{ initialOf(article.author?.name || article.title) }}</template>
-                </span>
-                <span class="meta-author-name">{{ article.author?.name || '匿名作者' }}</span>
-              </span>
-              <span class="meta-dot">·</span>
-              <span>{{ formatDate(article.createdAt) }}</span>
-              <span class="meta-dot">·</span>
-              <span>阅读 {{ formatNumber(article.viewCount) }}</span>
-              <span class="meta-dot">·</span>
-              <span>喜欢 {{ formatNumber(article.likeCount) }}</span>
-              <span class="meta-dot">·</span>
-              <span>收藏 {{ formatNumber(article.favoriteCount) }}</span>
-              <template v-if="commentCount !== null">
-                <span class="meta-dot">·</span>
-                <span>评论 {{ formatNumber(commentCount) }}</span>
-              </template>
-            </div>
-          </header>
-
-          <figure v-if="article.cover && !coverFailed" class="detail-cover">
-            <img :src="article.cover" :alt="article.title" @error="coverFailed = true" />
-          </figure>
-
-          <p v-if="article.summary" class="detail-summary">{{ article.summary }}</p>
-
-          <div class="markdown-body detail-content" v-html="renderedContent"></div>
-
-          <div class="detail-reactions">
-            <button
-              :class="['reaction', { active: isLiked(article.id) }]"
-              type="button"
-              :disabled="reacting"
-              @click="onLike"
-            >
-              {{ isLiked(article.id) ? '♥ 已点赞' : '♡ 点赞' }} · {{ formatNumber(article.likeCount) }}
-            </button>
-            <button
-              :class="['reaction', { active: isSaved(article.id) }]"
-              type="button"
-              :disabled="reacting"
-              @click="onSave"
-            >
-              {{ isSaved(article.id) ? '♥ 已收藏' : '♡ 收藏' }} · {{ formatNumber(article.favoriteCount) }}
-            </button>
-          </div>
-
-          <div v-if="isOwner" class="detail-actions">
-            <button class="btn btn-outline btn-sm" type="button" @click="goToEdit">编辑文章</button>
-            <button class="btn btn-danger-outline btn-sm" type="button" @click="handleDelete">删除文章</button>
-          </div>
-
-          <CommentSection
-            :article-id="article.id"
-            :author-id="article.userId"
-            @update:count="onCommentCount"
-          />
-        </article>
-
-        <aside class="detail-sidebar">
-          <section class="author-card">
-            <p class="side-title author-side-title">About the author</p>
-            <span class="author-avatar">
-              <img v-if="article.author?.avatar" :src="article.author.avatar" :alt="article.author.name" />
-              <template v-else>{{ initialOf(article.author?.name || '作') }}</template>
+      <!-- 文章头图：标题与元信息叠在封面之上 -->
+      <header class="post-bg" id="page-header" :style="bannerStyle">
+        <div id="post-info">
+          <h1 class="post-title">{{ article.title }}</h1>
+          <div id="post-meta">
+            <span class="post-meta-date">
+              <i class="far fa-calendar-alt post-meta-icon"></i>
+              <span class="post-meta-label">发表于</span>
+              <time>{{ dateLabel }}</time>
             </span>
-            <router-link
-              class="author-name"
-              :to="{ name: 'user-profile', params: { id: article.userId } }"
-            >
+            <span class="post-meta-separator">|</span>
+            <span class="post-meta-author">
+              <i class="fas fa-user post-meta-icon"></i>
               {{ article.author?.name || '匿名作者' }}
-            </router-link>
-            <p class="author-bio">认真记录，慢慢表达。这里是 TA 的公开文章与思考。</p>
+            </span>
+            <span class="post-meta-separator">|</span>
+            <span class="post-meta-view">
+              <i class="far fa-eye post-meta-icon"></i>
+              {{ formatNumber(article.viewCount) }} 阅读
+            </span>
+            <span class="post-meta-separator">|</span>
+            <span class="post-meta-like">
+              <i class="far fa-thumbs-up post-meta-icon"></i>
+              {{ formatNumber(article.likeCount) }} 点赞
+            </span>
+            <span v-if="commentCount !== null" class="post-meta-separator">|</span>
+            <span v-if="commentCount !== null" class="post-meta-comment">
+              <i class="far fa-comment post-meta-icon"></i>
+              {{ formatNumber(commentCount) }} 评论
+            </span>
+            <span v-if="article.isShow === false" class="post-meta-separator">|</span>
+            <span v-if="article.isShow === false" class="post-meta-lock">
+              <i class="fas fa-lock post-meta-icon"></i>
+              私密文章
+            </span>
+          </div>
+        </div>
+      </header>
+
+      <main class="layout" id="content-inner">
+        <div id="post">
+          <div id="article-container">
+            <div v-if="article.summary" class="post-summary">
+              <i class="fas fa-quote-left"></i>
+              {{ article.summary }}
+            </div>
+
+            <div class="markdown-body detail-content" v-html="renderedContent"></div>
+
+            <div class="post-reactions">
+              <button
+                :class="['post-reaction', { active: isLiked(article.id) }]"
+                type="button"
+                :disabled="reacting"
+                @click="onLike"
+              >
+                <i :class="isLiked(article.id) ? 'fas fa-heart' : 'far fa-heart'"></i>
+                {{ isLiked(article.id) ? '已点赞' : '点赞' }}
+                <span>{{ formatNumber(article.likeCount) }}</span>
+              </button>
+              <button
+                :class="['post-reaction', { active: isSaved(article.id) }]"
+                type="button"
+                :disabled="reacting"
+                @click="onSave"
+              >
+                <i :class="isSaved(article.id) ? 'fas fa-star' : 'far fa-star'"></i>
+                {{ isSaved(article.id) ? '已收藏' : '收藏' }}
+                <span>{{ formatNumber(article.favoriteCount) }}</span>
+              </button>
+              <div v-if="isOwner" class="post-owner-actions">
+                <button class="btn btn-outline btn-sm" type="button" @click="goToEdit">
+                  <i class="fas fa-pen"></i> 编辑
+                </button>
+                <button class="btn btn-danger-outline btn-sm" type="button" @click="handleDelete">
+                  <i class="fas fa-trash"></i> 删除
+                </button>
+              </div>
+            </div>
+
+            <CommentSection
+              :article-id="article.id"
+              :author-id="article.userId"
+              @update:count="onCommentCount"
+            />
+          </div>
+        </div>
+
+        <aside class="aside-content" id="aside-content">
+          <!-- 目录 -->
+          <div v-if="toc.length > 1" class="card-widget card-toc" id="card-toc">
+            <div class="item-headline">
+              <i class="fas fa-stream"></i>
+              <span>目录</span>
+            </div>
+            <div class="toc-content">
+              <ol class="toc">
+                <li
+                  v-for="item in toc"
+                  :key="item.id"
+                  class="toc-item"
+                  :class="{ 'toc-item--sub': item.level === 3 }"
+                >
+                  <a
+                    class="toc-link"
+                    :class="{ active: activeToc === item.id }"
+                    href="javascript:void(0)"
+                    @click="scrollToSection(item.id)"
+                  >
+                    <span class="toc-text">{{ item.text }}</span>
+                  </a>
+                </li>
+              </ol>
+            </div>
+          </div>
+
+          <!-- 作者卡片 -->
+          <div class="card-widget card-info">
+            <div class="is-center">
+              <div class="avatar-img">
+                <img
+                  v-if="article.author?.avatar"
+                  :src="article.author.avatar"
+                  :alt="article.author.name"
+                />
+                <span v-else class="avatar-text">{{ initialOf(article.author?.name || '作') }}</span>
+              </div>
+              <div class="author-info__name">{{ article.author?.name || '匿名作者' }}</div>
+              <div class="author-info__description">认真记录，慢慢表达</div>
+            </div>
             <button
               v-if="!isOwner"
-              :class="['follow-btn', { active: followedAuthor }]"
+              id="card-info-btn"
               type="button"
               :disabled="reacting"
               @click="onFollow"
             >
-              {{ followedAuthor ? '✓ 已关注' : '＋ 关注作者' }}
+              <i :class="followedAuthor ? 'fas fa-check' : 'fas fa-plus'"></i>
+              <span>{{ followedAuthor ? '已关注' : '关注作者' }}</span>
             </button>
-            <router-link class="author-link" :to="`/articles?user=${encodeURIComponent(article.author?.name || '')}`">
-              查看 TA 的文章 →
+            <router-link
+              v-else
+              id="card-info-btn"
+              to="/profile"
+              style="display: block; text-align: center"
+            >
+              <i class="fas fa-id-card"></i>
+              <span>这是你写的文章</span>
             </router-link>
-          </section>
+          </div>
 
-          <section class="more-card">
-            <p class="side-title">More from author</p>
-            <div v-if="authorArticlesLoading" class="more-loading">加载中…</div>
-            <ul v-else-if="authorArticles.length" class="more-list">
-              <li v-for="item in authorArticles" :key="item.id">
-                <router-link :to="`/article/${item.id}`">
-                  <span class="more-title">{{ item.title }}</span>
-                  <span class="more-date">{{ formatShortDate(item.createdAt) }}</span>
+          <!-- 作者的其他文章 -->
+          <div v-if="authorArticles.length || authorArticlesLoading" class="card-widget card-recent-post">
+            <div class="item-headline">
+              <i class="fas fa-history"></i>
+              <span>相关文章</span>
+            </div>
+            <div v-if="authorArticlesLoading" class="aside-loading">加载中…</div>
+            <div v-else class="aside-list">
+              <div
+                v-for="item in authorArticles"
+                :key="item.id"
+                class="aside-list-item"
+                :class="{ 'no-cover': !item.cover }"
+              >
+                <router-link
+                  v-if="item.cover"
+                  class="thumbnail"
+                  :to="`/article/${item.id}`"
+                  :title="item.title"
+                >
+                  <img :src="item.cover" :alt="item.title" />
                 </router-link>
-              </li>
-            </ul>
-            <p v-else class="more-empty">暂无其他文章</p>
-          </section>
+                <div class="content">
+                  <router-link class="title" :to="`/article/${item.id}`" :title="item.title">
+                    {{ item.title }}
+                  </router-link>
+                  <time>{{ (item.createdAt || '').slice(0, 10) }}</time>
+                </div>
+              </div>
+            </div>
+          </div>
         </aside>
-      </div>
+      </main>
     </template>
   </div>
 </template>
 
 <style scoped>
-.detail-page {
-  padding: 40px 0 80px;
+.article-page {
+  padding-bottom: 20px;
 }
 
-.detail-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
-  gap: 52px;
-  align-items: start;
+.state-card {
+  max-width: 720px;
+  margin: 120px auto 60px;
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  box-shadow: var(--card-box-shadow);
 }
 
-.back-link {
-  padding: 0;
-  margin-bottom: 26px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
+.state-actions {
+  display: flex;
+  gap: 18px;
+  margin-top: 14px;
+  justify-content: center;
 }
 
-.back-link:hover {
-  color: var(--ink);
+#page-header #post-info .post-title {
+  text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.25);
 }
 
-.detail-header h1 {
-  margin: 16px 0 18px;
-  font-family: 'Playfair Display', Georgia, serif;
-  font-size: clamp(32px, 4.4vw, 52px);
-  font-weight: 500;
-  line-height: 1.08;
-  letter-spacing: -0.02em;
+#post-meta {
+  text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.25);
 }
 
-.detail-meta {
+.post-summary {
+  margin: 0 0 24px;
+  padding: 12px 18px;
+  border-left: 4px solid var(--btn-bg);
+  border-radius: 4px;
+  background: var(--blockquote-bg);
+  color: var(--blockquote-color);
+  font-size: 0.95em;
+  line-height: 1.9;
+}
+
+.post-summary i {
+  margin-right: 6px;
+  color: var(--btn-bg);
+  opacity: 0.6;
+}
+
+.post-reactions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 9px;
-  color: var(--muted);
-  font-size: 11px;
+  gap: 10px;
+  margin-top: 36px;
+  padding-top: 20px;
+  border-top: 1px dashed var(--light-grey);
 }
 
-.meta-author {
+.post-reaction {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding: 5px 16px;
+  border: 1px solid var(--light-grey);
+  border-radius: 20px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.92em;
+  transition: all 0.3s;
 }
 
-.meta-avatar,
-.author-avatar {
+.post-reaction:hover {
+  border-color: var(--btn-bg);
+  color: var(--btn-bg);
+}
+
+.post-reaction.active {
+  border-color: var(--btn-hover-color);
+  color: var(--btn-hover-color);
+  background: rgba(255, 114, 66, 0.08);
+}
+
+.post-reaction span {
+  font-size: 0.92em;
+  opacity: 0.8;
+}
+
+.post-reaction:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.post-owner-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.avatar-img {
   display: grid;
   place-items: center;
-  border-radius: 50%;
   overflow: hidden;
-  background: var(--coral);
+  border-radius: 50%;
+  background: var(--btn-bg);
   color: #fff;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-size: 2em;
+  font-weight: bold;
 }
 
-.meta-avatar {
-  width: 26px;
-  height: 26px;
-  font-size: 11px;
-}
-
-.meta-avatar img,
-.author-avatar img {
+.avatar-img img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.meta-author-name {
-  color: var(--ink);
-  font-weight: 700;
+.toc-item--sub {
+  padding-left: 16px;
 }
 
-.meta-dot {
-  color: #b2bbb5;
-}
-
-.detail-cover {
-  margin: 28px 0 0;
-}
-
-.detail-cover img {
-  width: 100%;
-  max-height: 480px;
-  display: block;
-  object-fit: cover;
-  border: 1px solid var(--line);
-}
-
-.detail-summary {
-  margin: 26px 0 0;
-  padding: 16px 20px;
-  border-left: 3px solid var(--coral);
-  background: var(--surface);
+.aside-loading {
   color: var(--muted);
-  font-size: 14px;
-  line-height: 1.8;
-  font-style: italic;
-}
-
-.detail-content {
-  margin-top: 30px;
-}
-
-.detail-reactions {
-  display: flex;
-  gap: 10px;
-  margin-top: 40px;
-  padding-top: 24px;
-  border-top: 1px solid var(--line);
-}
-
-.reaction {
-  padding: 9px 16px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.reaction:hover,
-.reaction.active {
-  border-color: var(--coral);
-  color: var(--coral-dark);
-  background: var(--coral-tint);
-}
-
-.detail-actions {
-  display: flex;
-  gap: 10px;
-  margin-top: 18px;
-}
-
-.detail-sidebar {
-  position: sticky;
-  top: 100px;
-  display: flex;
-  flex-direction: column;
-  gap: 26px;
-}
-
-.author-card {
-  padding: 24px 21px;
-  background: var(--ink);
-  color: #fff;
+  font-size: 0.9em;
   text-align: center;
 }
 
-.author-side-title {
-  color: #a9b7ae !important;
-  text-align: left;
-}
-
-.author-avatar {
-  width: 68px;
-  height: 68px;
-  margin: 12px auto 12px;
-  border: 2px solid var(--lime);
-  font-size: 28px;
-}
-
-.author-name {
-  display: block;
-  font-family: 'Playfair Display', Georgia, serif;
-  font-size: 21px;
-}
-
-.author-name:hover {
-  color: var(--lime);
-}
-
-.author-bio {
-  margin: 12px 0 16px;
-  color: #c4cec7;
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.follow-btn {
+#aside-content .card-info #card-info-btn {
   display: block;
   width: 100%;
-  margin: 0 0 14px;
-  padding: 9px 12px;
-  border: 1px solid var(--lime);
-  background: transparent;
-  color: var(--lime);
-  font-size: 11px;
-  font-weight: 700;
+  text-align: center;
 }
 
-.follow-btn:hover,
-.follow-btn.active {
-  background: var(--lime);
-  color: var(--ink);
+#page-header #post-info {
+  padding-bottom: 6px;
 }
 
-.follow-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.author-link {
-  color: var(--lime);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.more-card {
-  padding: 21px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-}
-
-.more-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.more-list li {
-  border-bottom: 1px solid var(--line);
-}
-
-.more-list li:last-child {
-  border-bottom: 0;
-}
-
-.more-list a {
-  display: block;
-  padding: 11px 0;
-}
-
-.more-title {
-  display: block;
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.more-list a:hover .more-title {
-  color: var(--coral-dark);
-}
-
-.more-date {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted);
-  font-size: 10px;
-}
-
-.more-loading,
-.more-empty {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-@media (max-width: 880px) {
-  .detail-layout {
-    grid-template-columns: 1fr;
-    gap: 40px;
-  }
-
-  .detail-sidebar {
-    position: static;
+@media screen and (max-width: 768px) {
+  .state-card {
+    margin: 80px 12px 40px;
   }
 }
 </style>

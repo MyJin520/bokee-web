@@ -29,7 +29,13 @@ export const useUiStore = defineStore('ui', () => {
   const confirmState = ref<ConfirmState>({ open: false, message: '' })
   /** 首页搜索框聚焦信号：点击头部搜索按钮时自增，首页监听到后滚动并聚焦 */
   const homeSearchSignal = ref(0)
+  /** 当前页面是否真的渲染了头图：透明导航只在有头图时才成立 */
+  const pageHasHero = ref(false)
   let toastSeq = 0
+
+  function setPageHasHero(value: boolean) {
+    pageHasHero.value = value
+  }
 
   function focusHomeSearch() {
     homeSearchSignal.value++
@@ -72,6 +78,8 @@ export const useUiStore = defineStore('ui', () => {
     toasts,
     confirmState,
     homeSearchSignal,
+    pageHasHero,
+    setPageHasHero,
     focusHomeSearch,
     toast,
     toastError,

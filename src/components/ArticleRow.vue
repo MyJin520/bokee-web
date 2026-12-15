@@ -5,7 +5,7 @@ import type { ArticleListItem } from '@/types'
 import { useReactions } from '@/composables/useReactions'
 import { useUserStore } from '@/stores/user'
 import { useUiStore } from '@/stores/ui'
-import { formatShortDate, formatNumber, initialOf } from '@/utils/format'
+import { formatNumber, initialOf } from '@/utils/format'
 
 const props = defineProps<{
   article: ArticleListItem
@@ -20,6 +20,18 @@ const liked = computed(() => isLiked(props.article.id))
 const saved = computed(() => isSaved(props.article.id))
 const reacting = ref(false)
 const coverFailed = ref(false)
+
+/** 模板的文章卡片用 2026-11-02 这种短格式 */
+const dateLabel = computed(() => (props.article.createdAt || '').slice(0, 10))
+const hasCover = computed(() => Boolean(props.article.cover) && !coverFailed.value)
+/** 无封面时用文章 id 推导一个稳定的冷色渐变，保证卡片仍是「左图右文」结构 */
+const FALLBACK_HUES = [200, 208, 193, 214, 186]
+const fallbackStyle = computed(() => {
+  const hue = FALLBACK_HUES[props.article.id % FALLBACK_HUES.length]
+  return {
+    backgroundImage: `linear-gradient(135deg, hsl(${hue} 30% 88%), hsl(${hue} 26% 76%))`,
+  }
+})
 
 onMounted(() => {
   // 同步当前用户的点赞/收藏状态（已加载则跳过）
@@ -72,219 +84,135 @@ async function onSave(event: MouseEvent) {
 </script>
 
 <template>
-  <article class="article-row" @click="openArticle">
-    <div class="row-cover">
-      <img v-if="article.cover && !coverFailed" :src="article.cover" :alt="article.title" loading="lazy" @error="coverFailed = true" />
-      <div v-else class="cover-fallback small">{{ initialOf(article.title) }}</div>
-    </div>
-    <div class="row-info">
-      <h3>
-        <span v-if="article.isTop" class="top-mark">置顶</span>
-        <span v-if="article.isShow === false" class="private-mark">私密</span>
-        {{ article.title }}
-      </h3>
-      <p>{{ article.summary || '暂无摘要，点击查看文章详情。' }}</p>
-      <div class="row-meta">
-        <span>{{ formatShortDate(article.createdAt) }}</span>
-        <span>阅读 {{ formatNumber(article.viewCount) }}</span>
-        <span>收藏 {{ formatNumber(article.favoriteCount) }}</span>
+  <div class="recent-post-item bokee-post" @click="openArticle">
+    <div class="post_cover left">
+      <img
+        v-if="hasCover"
+        class="post-bg"
+        :src="article.cover"
+        :alt="article.title"
+        loading="lazy"
+        @error="coverFailed = true"
+      />
+      <div v-else class="cover-fallback" :style="fallbackStyle">
+        <span class="cover-fallback-text">{{ initialOf(article.title) }}</span>
       </div>
     </div>
-    <div class="row-actions" @click.stop>
-      <slot name="actions">
-        <button
-          :class="['row-action', { saved }]"
-          type="button"
-          :disabled="reacting"
-          :title="saved ? '取消收藏' : '收藏'"
-          :aria-label="saved ? '取消收藏' : '收藏文章'"
-          @click="onSave"
-        >
-          {{ saved ? '♥' : '♡' }} <span>{{ formatNumber(article.favoriteCount) }}</span>
-        </button>
-        <button
-          :class="['row-action', { liked }]"
-          type="button"
-          :disabled="reacting"
-          :title="liked ? '取消点赞' : '点赞'"
-          :aria-label="liked ? '取消点赞' : '点赞文章'"
-          @click="onLike"
-        >
-          {{ liked ? '♥' : '♡' }} <span>{{ formatNumber(article.likeCount) }}</span>
-        </button>
-      </slot>
+
+    <div class="recent-post-info">
+      <a class="article-title" href="javascript:void(0)" :title="article.title" @click.prevent="openArticle">
+        <i v-if="article.isTop" class="fas fa-thumbtack sticky" title="置顶文章"></i>{{ article.title }}
+      </a>
+
+      <div class="article-meta-wrap">
+        <span class="post-meta-date">
+          <i class="far fa-calendar-alt"></i>
+          <span class="article-meta-label">发表于</span>
+          <time>{{ dateLabel }}</time>
+        </span>
+        <span class="article-meta">
+          <span class="article-meta-separator">|</span>
+          <i class="far fa-eye"></i>
+          <span>{{ formatNumber(article.viewCount) }}</span>
+        </span>
+        <span class="article-meta">
+          <span class="article-meta-separator">|</span>
+          <i class="far fa-thumbs-up"></i>
+          <span>{{ formatNumber(article.likeCount) }}</span>
+        </span>
+        <span class="article-meta">
+          <span class="article-meta-separator">|</span>
+          <i class="far fa-star"></i>
+          <span>{{ formatNumber(article.favoriteCount) }}</span>
+        </span>
+        <span v-if="article.isShow === false" class="article-meta">
+          <span class="article-meta-separator">|</span>
+          <i class="fas fa-lock"></i>
+          <span>私密</span>
+        </span>
+      </div>
+
+      <div class="content">{{ article.summary || '暂无摘要，点击阅读全文。' }}</div>
+
+      <div class="post-actions" @click.stop>
+        <slot name="actions">
+          <button
+            :class="['post-action', { saved }]"
+            type="button"
+            :disabled="reacting"
+            :title="saved ? '取消收藏' : '收藏'"
+            :aria-label="saved ? '取消收藏' : '收藏文章'"
+            @click="onSave"
+          >
+            <i :class="saved ? 'fas fa-star' : 'far fa-star'"></i>
+            <span>{{ formatNumber(article.favoriteCount) }}</span>
+          </button>
+          <button
+            :class="['post-action', { liked }]"
+            type="button"
+            :disabled="reacting"
+            :title="liked ? '取消点赞' : '点赞'"
+            :aria-label="liked ? '取消点赞' : '点赞文章'"
+            @click="onLike"
+          >
+            <i :class="liked ? 'fas fa-heart' : 'far fa-heart'"></i>
+            <span>{{ formatNumber(article.likeCount) }}</span>
+          </button>
+        </slot>
+      </div>
     </div>
-  </article>
+  </div>
 </template>
 
 <style scoped>
-.article-row {
-  display: grid;
-  grid-template-columns: 116px minmax(0, 1fr) auto;
-  gap: 20px;
-  align-items: center;
-  padding: 20px 0;
-  border-bottom: 1px solid var(--line);
-  cursor: pointer;
+.cover-fallback-text {
+  color: #fff;
+  font-size: 4.4em;
+  font-weight: bold;
+  opacity: 0.42;
+  text-shadow: 0 2px 12px rgba(29, 76, 102, 0.18);
+  text-transform: uppercase;
 }
 
-.article-row:hover .row-cover img {
-  transform: scale(1.05);
-}
-
-.row-cover {
-  width: 116px;
-  height: 87px;
-  overflow: hidden;
-  background: #dae2dd;
-}
-
-.row-cover img {
-  width: 100%;
-  height: 100%;
-  display: block;
-  object-fit: cover;
-  transition: transform 0.4s ease;
-}
-
-.cover-fallback {
-  width: 100%;
-  height: 100%;
-  display: grid;
-  place-items: center;
-  background: linear-gradient(135deg, var(--blue), var(--lime));
-  color: rgba(24, 34, 31, 0.72);
-  font-family: 'Playfair Display', Georgia, serif;
-}
-
-.cover-fallback.small {
-  font-size: 38px;
-}
-
-.row-info {
-  min-width: 0;
-}
-
-.row-info h3 {
-  margin: 0 0 7px;
-  font-family: 'Playfair Display', Georgia, serif;
-  font-size: 21px;
-  line-height: 1.18;
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.top-mark {
-  display: inline-block;
-  margin-right: 8px;
-  padding: 2px 6px;
-  background: var(--coral-tint);
-  color: var(--coral-dark);
-  font-family: 'DM Mono', monospace;
-  font-size: 9px;
-  font-weight: 500;
-  letter-spacing: 0.05em;
-  vertical-align: middle;
-}
-
-.private-mark {
-  display: inline-block;
-  margin-right: 8px;
-  padding: 2px 6px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  color: var(--muted);
-  font-family: 'DM Mono', monospace;
-  font-size: 9px;
-  font-weight: 500;
-  letter-spacing: 0.05em;
-  vertical-align: middle;
-}
-
-.row-info p {
-  max-width: 540px;
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.55;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.row-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 11px;
-  margin-top: 11px;
-  color: var(--muted);
-  font-size: 10px;
-}
-
-.row-actions {
+.post-actions {
+  position: absolute;
+  right: 22px;
+  bottom: 12px;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 12px;
 }
 
-.row-action {
-  min-width: 34px;
-  height: 32px;
-  padding: 0 7px;
+.post-action {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
   gap: 4px;
-  color: var(--muted);
+  padding: 0;
   background: transparent;
-  font-size: 11px;
+  color: #b4b8c0;
+  font-size: 0.86em;
+  line-height: 1.6;
+  transition: color 0.3s;
 }
 
-.row-action:hover,
-.row-action.liked,
-.row-action.saved {
-  color: var(--coral-dark);
+.post-action:hover {
+  color: var(--btn-bg);
 }
 
-.row-action:disabled {
-  opacity: 0.55;
+.post-action.liked,
+.post-action.saved {
+  color: var(--btn-hover-color);
+}
+
+.post-action:disabled {
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
-.row-action.saved {
-  background: var(--coral-tint);
-}
-
-@media (max-width: 600px) {
-  .article-row {
-    grid-template-columns: 84px minmax(0, 1fr);
-    gap: 13px;
-  }
-
-  .row-cover {
-    width: 84px;
-    height: 76px;
-  }
-
-  .cover-fallback.small {
-    font-size: 30px;
-  }
-
-  .row-info h3 {
-    font-size: 18px;
-  }
-
-  .row-info p {
-    -webkit-line-clamp: 1;
-  }
-
-  .row-actions {
-    grid-column: 2;
-    justify-content: flex-start;
-    margin-top: -5px;
+@media screen and (max-width: 768px) {
+  .post-actions {
+    position: static;
+    margin-top: 10px;
   }
 }
 </style>

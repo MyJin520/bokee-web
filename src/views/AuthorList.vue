@@ -162,7 +162,7 @@ onMounted(async () => {
 
 .page-header h1 {
   margin: 14px 0 8px;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: clamp(34px, 4.6vw, 54px);
   font-weight: 500;
   letter-spacing: -0.02em;
@@ -225,7 +225,7 @@ onMounted(async () => {
   overflow: hidden;
   background: var(--ink);
   color: #fff;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: 26px;
 }
 
@@ -236,7 +236,7 @@ onMounted(async () => {
 }
 
 .author-name {
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: 20px;
   font-weight: 500;
 }

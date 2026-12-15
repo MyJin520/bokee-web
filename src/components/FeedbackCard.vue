@@ -218,7 +218,7 @@ function markBroken(url: string) {
 
 .card-title {
   margin: 0 0 8px;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: 23px;
   font-weight: 500;
   line-height: 1.3;

@@ -884,7 +884,9 @@ watch(
 
       <section class="chat-pane">
         <div v-if="!activeConv" class="chat-empty">
-          <span class="chat-empty-mark">✉</span>
+          <span class="chat-empty-mark">
+            <i class="far fa-comment-dots"></i>
+          </span>
           <p class="chat-empty-title">选一段对话，或者去作者主页发起私信</p>
           <p class="chat-empty-hint">
             支持文本、图片与引用回复；陌生会话在对方回复前最多发送 3 条，互相关注则直接解锁。
@@ -916,7 +918,7 @@ watch(
               class="chat-profile"
               :to="{ name: 'user-profile', params: { id: activeConv.peer.id } }"
             >
-              主页 →
+              主页
             </router-link>
           </header>
 
@@ -932,10 +934,9 @@ watch(
             <template v-else>
               <div v-if="hasMore" class="load-older">
                 <button type="button" :disabled="loadingOlder" @click="loadOlder">
-                  {{ loadingOlder ? '加载中…' : '↑ 加载更早的消息' }}
+                  {{ loadingOlder ? '加载中…' : '查看更早的消息' }}
                 </button>
               </div>
-              <div v-else class="chat-start">与 {{ activeConv.peer.name }} 的对话从这里开始</div>
 
               <template v-for="(msg, index) in messages" :key="msg.id || msg.clientMsgId">
                 <div v-if="showDay(index)" class="day-divider">
@@ -1056,9 +1057,16 @@ watch(
             </template>
           </div>
 
-          <button v-if="showJump" class="jump-btn" type="button" @click="scrollToBottom('smooth')">
-            ↓ 回到最新
-          </button>
+          <div class="chat-jump">
+            <button
+              v-if="showJump"
+              class="jump-btn"
+              type="button"
+              @click="scrollToBottom('smooth')"
+            >
+              ↓ 回到最新
+            </button>
+          </div>
 
           <footer class="composer">
             <div v-if="!activeConv.canSend" class="composer-lock">
@@ -1107,7 +1115,19 @@ watch(
                 <div v-if="uploadingImages" class="image-thumb uploading-thumb">上传中…</div>
               </div>
 
-              <div class="composer-row">
+              <textarea
+                ref="inputEl"
+                v-model="draft"
+                class="composer-input"
+                rows="3"
+                :maxlength="im.maxContentLength"
+                :disabled="!activeConv.canSend"
+                placeholder="说点什么…（Enter 发送，Shift + Enter 换行，可粘贴或拖入图片）"
+                @keydown="onKeydown"
+                @paste="onPaste"
+              ></textarea>
+
+              <div class="composer-toolbar">
                 <input
                   ref="imageInputEl"
                   type="file"
@@ -1117,38 +1137,21 @@ watch(
                   @change="onImagePicked"
                 />
                 <button
-                  class="icon-btn"
+                  class="tool-icon"
                   type="button"
                   title="添加图片"
+                  aria-label="添加图片"
                   :disabled="!activeConv.canSend || uploadingImages || sending"
                   @click="pickImage"
                 >
-                  {{ uploadingImages ? '…' : '+' }}
+                  <i :class="['far', uploadingImages ? 'fa-hourglass-half' : 'fa-image']"></i>
                 </button>
-                <textarea
-                  ref="inputEl"
-                  v-model="draft"
-                  class="composer-input"
-                  rows="3"
-                  :maxlength="im.maxContentLength"
-                  :disabled="!activeConv.canSend"
-                  placeholder="说点什么…（Enter 发送，Shift + Enter 换行，可粘贴或拖入图片）"
-                  @keydown="onKeydown"
-                  @paste="onPaste"
-                ></textarea>
-                <div class="composer-actions">
-                  <span class="composer-count" :class="{ over: draftLength > im.maxContentLength }">
-                    {{ draftLength }} / {{ im.maxContentLength }}
-                  </span>
-                  <button
-                    class="btn btn-coral btn-sm"
-                    type="button"
-                    :disabled="!canSubmit"
-                    @click="send"
-                  >
-                    {{ sending ? '发送中…' : '发送' }}
-                  </button>
-                </div>
+                <span class="composer-count" :class="{ over: draftLength > im.maxContentLength }">
+                  {{ draftLength }} / {{ im.maxContentLength }}
+                </span>
+                <button class="send-btn" type="button" :disabled="!canSubmit" @click="send">
+                  {{ sending ? '发送中…' : '发送' }}
+                </button>
               </div>
             </div>
           </footer>
@@ -1159,7 +1162,21 @@ watch(
 </template>
 
 <style scoped>
+/*
+ * 视觉参考微信桌面端：左侧浅灰会话列表（选中行整行绿色）、右侧浅灰聊天区、
+ * 对方白色气泡 / 自己浅绿气泡带小尖角、底部工具栏 + 绿色「发送」。
+ * 主题色仍保留在本页内部（--wx-*），不会外溢到站点其他页面。
+ */
 .messages-page {
+  --wx-green: #07c160;
+  --wx-green-dark: #06ad56;
+  --wx-bubble: #95ec69;
+  --wx-pane: #f7f7f7;
+  --wx-hover: #ececec;
+  --wx-chat: #f5f5f5;
+  --wx-line: #e7e7e7;
+  --wx-text: #191919;
+  --wx-muted: #999;
   padding: 44px 0 64px;
 }
 
@@ -1173,7 +1190,7 @@ watch(
 
 .page-header h1 {
   margin: 14px 0 8px;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: clamp(34px, 4.6vw, 54px);
   font-weight: 500;
   letter-spacing: -0.02em;
@@ -1187,11 +1204,14 @@ watch(
 
 .im-shell {
   display: grid;
-  grid-template-columns: 288px minmax(0, 1fr);
-  height: min(70vh, 720px);
-  min-height: 500px;
-  border: 1px solid var(--line);
-  background: var(--surface);
+  grid-template-columns: 300px minmax(0, 1fr);
+  height: min(74vh, 760px);
+  min-height: 520px;
+  overflow: hidden;
+  border: 1px solid var(--wx-line);
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 }
 
 /* ============ 会话列表 ============ */
@@ -1200,40 +1220,42 @@ watch(
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--line);
-  background: var(--paper);
+  border-right: 1px solid var(--wx-line);
+  background: var(--wx-pane);
 }
 
 .pane-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--line);
+  height: 52px;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--wx-line);
 }
 
 .pane-title {
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  color: var(--wx-text);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .pane-count {
-  padding: 1px 6px;
-  background: var(--ink);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: #e2e2e2;
+  color: #7a7a7a;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
 }
 
 .pane-state {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  color: var(--muted);
-  font-size: 10px;
+  gap: 4px;
+  color: var(--wx-muted);
+  font-size: 11px;
 }
 
 .pane-state::before {
@@ -1241,37 +1263,40 @@ watch(
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #6f9a58;
+  background: var(--wx-green);
 }
 
 .pane-state.offline {
-  color: var(--coral-dark);
+  color: #fa9d3b;
 }
 
 .pane-state.offline::before {
-  background: var(--coral);
+  background: #fa9d3b;
 }
 
 .pane-refresh {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--line);
+  border: 0;
+  border-radius: 4px;
   background: transparent;
-  color: var(--muted);
-  font-size: 13px;
+  color: #8c8c8c;
+  font-size: 14px;
+  transition: background 0.15s ease;
 }
 
 .pane-refresh:hover:not(:disabled) {
-  border-color: var(--ink);
-  color: var(--ink);
+  background: var(--wx-hover);
+  color: var(--wx-text);
 }
 
 .conv-list {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
+  padding: 6px 0;
 }
 
 .pane-state-block {
@@ -1282,7 +1307,7 @@ watch(
   justify-content: center;
   gap: 8px;
   padding: 24px 20px;
-  color: var(--muted);
+  color: var(--wx-muted);
   font-size: 12px;
   text-align: left;
 }
@@ -1292,22 +1317,25 @@ watch(
 }
 
 .pane-empty-title {
-  color: var(--ink);
+  color: var(--wx-text);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .load-more {
-  width: 100%;
-  padding: 12px;
-  border-bottom: 1px solid var(--line);
+  width: calc(100% - 24px);
+  margin: 8px 12px 4px;
+  padding: 9px;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
-  color: var(--muted);
-  font-size: 11px;
+  color: #8c8c8c;
+  font-size: 12px;
 }
 
 .load-more:hover:not(:disabled) {
-  color: var(--ink);
+  background: var(--wx-hover);
+  color: var(--wx-text);
 }
 
 /* ============ 对话区 ============ */
@@ -1318,6 +1346,7 @@ watch(
   min-height: 0;
   display: flex;
   flex-direction: column;
+  background: var(--wx-chat);
 }
 
 .chat-empty {
@@ -1332,25 +1361,27 @@ watch(
 }
 
 .chat-empty-mark {
-  width: 62px;
-  height: 62px;
+  width: 64px;
+  height: 64px;
   display: grid;
   place-items: center;
-  border: 1px dashed var(--line);
-  color: var(--coral);
+  border-radius: 50%;
+  background: #ebebeb;
+  color: #b7b7b7;
   font-size: 26px;
 }
 
 .chat-empty-title {
   margin: 10px 0 0;
+  color: var(--wx-text);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .chat-empty-hint {
   max-width: 320px;
   margin: 0;
-  color: var(--muted);
+  color: var(--wx-muted);
   font-size: 12px;
   line-height: 1.7;
 }
@@ -1358,34 +1389,41 @@ watch(
 .chat-head {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
+  gap: 10px;
+  height: 56px;
+  flex-shrink: 0;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--wx-line);
+  background: #f7f7f7;
 }
 
 .chat-back {
   display: none;
   width: 26px;
   height: 26px;
-  border: 1px solid var(--line);
+  border: 0;
+  border-radius: 4px;
   background: transparent;
-  color: var(--ink);
-  font-size: 13px;
+  color: var(--wx-text);
+  font-size: 15px;
+}
+
+.chat-back:hover {
+  background: var(--wx-hover);
 }
 
 .chat-avatar {
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 34px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  border-radius: 50%;
+  border-radius: 4px;
   overflow: hidden;
-  background: var(--ink);
+  background: #c9c9c9;
   color: #fff;
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .chat-avatar img {
@@ -1398,51 +1436,55 @@ watch(
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .chat-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
-  font-weight: 700;
+  color: var(--wx-text);
+  font-size: 15px;
+  font-weight: 500;
 }
 
 .chat-status {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--muted);
-  font-size: 10px;
-  letter-spacing: 0.02em;
+  color: var(--wx-muted);
+  font-size: 11px;
 }
 
 .chat-status.stranger {
-  color: var(--coral-dark);
+  color: #fa9d3b;
 }
 
 .chat-offline {
-  color: var(--muted);
+  color: #fa9d3b;
 }
 
 .chat-profile {
   margin-left: auto;
   flex-shrink: 0;
-  color: var(--muted);
-  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  color: #8c8c8c;
+  font-size: 12px;
+  transition: background 0.15s ease;
 }
 
 .chat-profile:hover {
-  color: var(--ink);
+  background: var(--wx-hover);
+  color: var(--wx-text);
 }
 
 .chat-body {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
-  padding: 18px 20px 10px;
-  background: linear-gradient(0deg, rgba(24, 34, 31, 0.02), transparent 120px), var(--surface);
+  padding: 16px 20px 12px;
+  background: var(--wx-chat);
 }
 
 .chat-state {
@@ -1451,7 +1493,7 @@ watch(
   align-items: center;
   gap: 8px;
   padding: 40px 0;
-  color: var(--muted);
+  color: var(--wx-muted);
   font-size: 12px;
   text-align: center;
 }
@@ -1463,55 +1505,39 @@ watch(
 }
 
 .load-older button {
-  padding: 6px 14px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font-size: 10px;
-  letter-spacing: 0.04em;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 3px;
+  background: #e6e6e6;
+  color: #7a7a7a;
+  font-size: 11px;
 }
 
 .load-older button:hover:not(:disabled) {
-  border-color: var(--ink);
-  color: var(--ink);
+  background: #dcdcdc;
 }
 
-.chat-start {
-  padding: 4px 0 18px;
-  color: var(--muted);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  text-align: center;
-}
-
+/* 日期分隔：微信式的小圆角灰条 */
 .day-divider {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 14px 0;
-  color: var(--muted);
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  justify-content: center;
+  margin: 18px 0 14px;
 }
 
 .day-divider span {
-  flex-shrink: 0;
-}
-
-.day-divider::before,
-.day-divider::after {
-  content: '';
-  height: 1px;
-  flex: 1;
-  background: var(--line);
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: #dadada;
+  color: #fff;
+  font-size: 11px;
 }
 
 .msg-row {
   position: relative;
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  margin-bottom: 12px;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 16px;
 }
 
 .msg-row.mine {
@@ -1519,17 +1545,17 @@ watch(
 }
 
 .msg-avatar {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  border-radius: 50%;
+  border-radius: 4px;
   overflow: hidden;
-  background: var(--ink);
+  background: #c9c9c9;
   color: #fff;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .msg-avatar img {
@@ -1539,40 +1565,60 @@ watch(
 }
 
 .msg-body {
-  max-width: min(72%, 460px);
+  max-width: min(68%, 460px);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .msg-row.mine .msg-body {
   align-items: flex-end;
 }
 
-/* ============ 气泡容器（引用区 + 正文同属一个气泡） ============ */
+/* ============ 气泡（引用区 + 正文同属一个气泡） ============ */
 
 .bubble-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   max-width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 0;
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 13px;
-  overflow: hidden;
+  border-radius: 4px;
+  background: #fff;
+  color: var(--wx-text);
+  font-size: 14px;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
 }
 
 .msg-row.mine .bubble-card {
-  border-color: rgba(231, 111, 81, 0.35);
-  background: var(--coral-tint);
-  color: var(--coral-dark);
+  background: var(--wx-bubble);
+}
+
+/* 气泡小尖角朝头像一侧 */
+.bubble-card::after {
+  content: '';
+  position: absolute;
+  top: 12px;
+  width: 0;
+  height: 0;
+  border: 6px solid transparent;
+}
+
+.msg-row:not(.mine) .bubble-card::after {
+  left: -6px;
+  border-right-color: #fff;
+  border-left: 0;
+}
+
+.msg-row.mine .bubble-card::after {
+  right: -6px;
+  border-left-color: var(--wx-bubble);
+  border-right: 0;
 }
 
 .bubble-content {
   margin: 0;
-  padding: 9px 12px;
-  line-height: 1.65;
+  padding: 9px 13px;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1585,23 +1631,22 @@ watch(
   gap: 5px;
   max-width: 100%;
   margin: 0;
-  padding: 7px 10px;
+  padding: 7px 12px;
+  overflow: hidden;
   border: 0;
-  border-left: 3px solid var(--muted);
-  border-bottom: 1px solid var(--line);
-  background: var(--paper);
-  color: var(--muted);
-  font-size: 0.6em;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+  border-radius: 4px 4px 0 0;
+  background: rgba(0, 0, 0, 0.04);
+  color: #808080;
+  font-size: 12px;
   line-height: 1.5;
   text-align: left;
   cursor: pointer;
 }
 
 .msg-row.mine .bubble-quote {
-  border-left-color: var(--coral);
-  border-bottom-color: rgba(231, 111, 81, 0.25);
-  background: rgba(255, 255, 255, 0.45);
-  color: var(--muted);
+  background: rgba(0, 0, 0, 0.06);
+  color: #5b6b4f;
 }
 
 .bubble-quote .quote-name {
@@ -1625,21 +1670,17 @@ watch(
   font-style: italic;
 }
 
-.msg-row.mine .quote-recalled {
-  color: var(--muted);
-}
-
 .msg-meta {
   display: flex;
   gap: 6px;
   margin: 0;
-  color: var(--muted);
-  font-size: 9px;
-  letter-spacing: 0.02em;
+  padding: 0 2px;
+  color: #b2b2b2;
+  font-size: 10px;
 }
 
 .meta-note {
-  color: var(--coral-dark);
+  color: #8c8c8c;
 }
 
 /* ============ 撤回提示 ============ */
@@ -1647,13 +1688,15 @@ watch(
 .recalled-row {
   display: flex;
   justify-content: center;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .recalled-note {
-  color: var(--muted);
-  font-size: 10px;
-  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #e3e3e3;
+  color: #9a9a9a;
+  font-size: 11px;
 }
 
 /* ============ 图片消息 ============ */
@@ -1661,33 +1704,34 @@ watch(
 .bubble-image {
   display: inline-block;
   max-width: 100%;
-  padding: 4px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  line-height: 0;
 }
 
 .bubble-image img {
   display: block;
   max-width: 220px;
   max-height: 220px;
-  border-radius: 0;
   object-fit: cover;
 }
 
 .bubble-image-broken {
   display: inline-block;
   padding: 18px 22px;
-  color: var(--muted);
-  font-size: 11px;
+  color: #9a9a9a;
+  font-size: 12px;
 }
 
 .msg-link {
-  color: var(--coral-dark);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  color: #576b95;
+  text-decoration: none;
 }
 
-.msg-row.mine .msg-link {
-  color: var(--coral-dark);
-  text-decoration-color: rgba(201, 88, 60, 0.5);
+.msg-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 /* ============ 消息操作条 ============ */
@@ -1697,6 +1741,7 @@ watch(
   flex-shrink: 0;
   align-items: center;
   gap: 4px;
+  align-self: center;
 }
 
 .msg-row:hover .msg-actions {
@@ -1716,20 +1761,21 @@ watch(
 }
 
 .action-btn {
-  padding: 3px 8px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 10px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.05);
+  color: #7a7a7a;
+  font-size: 11px;
   cursor: pointer;
 }
 
 .action-btn:hover {
-  border-color: var(--ink);
-  color: var(--ink);
+  background: rgba(0, 0, 0, 0.09);
+  color: var(--wx-text);
 }
 
-/* ============ 输入区扩展 ============ */
+/* ============ 引用 / 锁定提示 ============ */
 
 .reply-bar {
   display: flex;
@@ -1737,8 +1783,8 @@ watch(
   gap: 8px;
   margin-bottom: 8px;
   padding: 7px 10px;
-  border: 1px solid var(--line);
-  background: var(--paper);
+  border-radius: 4px;
+  background: #f0f0f0;
 }
 
 .reply-bar-main {
@@ -1750,14 +1796,14 @@ watch(
 }
 
 .reply-bar-label {
-  font-size: 10px;
-  color: var(--muted);
+  color: var(--wx-muted);
+  font-size: 11px;
 }
 
 .reply-bar-text {
   overflow: hidden;
-  font-size: 11px;
-  color: var(--ink);
+  color: #5c5c5c;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1766,85 +1812,65 @@ watch(
   flex-shrink: 0;
   border: none;
   background: transparent;
-  color: var(--muted);
-  font-size: 16px;
+  color: var(--wx-muted);
+  font-size: 17px;
   cursor: pointer;
 }
 
-.icon-btn {
-  flex-shrink: 0;
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1;
-  cursor: pointer;
+.composer-lock {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: #fdf3e7;
+  color: #b9770e;
+  font-size: 11px;
 }
 
-.icon-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+/* 悬浮在输入区上方的「回到最新」，靠 0 高度的定位容器浮起来，不会压到输入框 */
+.chat-jump {
+  position: relative;
+  z-index: 3;
+  height: 0;
 }
 
 .jump-btn {
   position: absolute;
-  right: 20px;
-  bottom: 122px;
-  padding: 6px 12px;
-  border: 1px solid var(--ink);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 10px;
-  box-shadow: var(--shadow-sm);
+  right: 22px;
+  bottom: 12px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 14px;
+  background: #fff;
+  color: #6b6b6b;
+  font-size: 11px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
 }
 
 .jump-btn:hover {
-  background: var(--ink);
-  color: #fff;
+  color: var(--wx-green-dark);
 }
 
 /* ============ 输入区 ============ */
 
 .composer {
-  border-top: 1px solid var(--line);
+  flex-shrink: 0;
   padding: 10px 18px 14px;
-  background: var(--surface);
-}
-
-.composer-lock {
-  margin-bottom: 8px;
-  padding: 7px 10px;
-  border: 1px dashed var(--coral);
-  background: var(--coral-tint);
-  color: var(--coral-dark);
-  font-size: 11px;
+  border-top: 1px solid var(--wx-line);
+  background: #fff;
 }
 
 .composer-box {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 
-/* 输入行：图片按钮 + 文本框 + 发送按钮 */
-.composer-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 10px;
-}
-
-/* 暂存图片预览条：与评论区的上传预览体验一致 */
+/* 暂存图片预览条 */
 .image-preview {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 4px 0 2px;
+  padding: 6px 0 2px;
 }
 
 .image-thumb {
@@ -1852,8 +1878,8 @@ watch(
   width: 64px;
   height: 64px;
   overflow: hidden;
-  border-radius: 8px;
-  background: #fff;
+  border-radius: 4px;
+  background: #f2f2f2;
 }
 
 .image-thumb img {
@@ -1868,18 +1894,18 @@ watch(
   right: 3px;
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   padding: 0;
   border-radius: 50%;
-  background: rgba(24, 34, 31, 0.68);
+  background: rgba(0, 0, 0, 0.5);
   color: #fff;
   font-size: 12px;
   line-height: 1;
 }
 
 .image-remove:hover:not(:disabled) {
-  background: var(--coral-dark);
+  background: rgba(0, 0, 0, 0.68);
 }
 
 .image-remove:disabled {
@@ -1890,23 +1916,24 @@ watch(
 .uploading-thumb {
   display: grid;
   place-items: center;
-  border: 1px dashed var(--line);
-  color: var(--muted);
+  border: 1px dashed #d9d9d9;
+  color: var(--wx-muted);
   font-size: 10px;
 }
 
-/* 拖拽图片遮罩：与评论区上传体验一致 */
+/* 拖拽图片遮罩 */
 .composer-box .drop-mask {
   position: absolute;
   inset: 0;
   z-index: 2;
   display: grid;
   place-items: center;
-  border: 1px dashed var(--coral);
-  background: rgba(251, 250, 247, 0.92);
-  color: var(--coral-dark);
+  border: 1px dashed var(--wx-green);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--wx-green-dark);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   pointer-events: none;
 }
 
@@ -1915,44 +1942,89 @@ watch(
 }
 
 .composer-input {
-  flex: 1;
-  min-height: 62px;
-  max-height: 150px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 13px;
-  line-height: 1.6;
-  resize: vertical;
+  width: 100%;
+  min-height: 84px;
+  max-height: 170px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--wx-text);
+  font-size: 14px;
+  line-height: 1.65;
+  resize: none;
   outline: none;
 }
 
-.composer-input:focus {
-  border-color: var(--ink);
+.composer-input::placeholder {
+  color: #c2c2c2;
 }
 
 .composer-input:disabled {
-  background: var(--paper);
-  color: var(--muted);
+  color: #b2b2b2;
   cursor: not-allowed;
 }
 
-.composer-actions {
+.composer-toolbar {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
+  align-items: center;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+.tool-icon {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #6b6b6b;
+  font-size: 16px;
+  transition: background 0.15s ease;
+}
+
+.tool-icon:hover:not(:disabled) {
+  background: var(--wx-hover);
+  color: var(--wx-text);
+}
+
+.tool-icon:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .composer-count {
-  color: var(--muted);
-  font-size: 9px;
-  letter-spacing: 0.02em;
+  margin-left: auto;
+  color: #b2b2b2;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .composer-count.over {
-  color: var(--coral-dark);
+  color: #e64340;
+}
+
+.send-btn {
+  padding: 4px 16px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--wx-green);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.15s ease;
+}
+
+.send-btn:hover:not(:disabled) {
+  background: var(--wx-green-dark);
+}
+
+.send-btn:disabled {
+  background: #e9e9e9;
+  color: #b2b2b2;
+  cursor: not-allowed;
 }
 
 /* ============ 响应式 ============ */
@@ -2003,11 +2075,11 @@ watch(
   }
 
   .chat-body {
-    padding: 14px 14px 8px;
+    padding: 12px 12px 8px;
   }
 
   .msg-body {
-    max-width: 80%;
+    max-width: 76%;
   }
 
   .composer {
@@ -2016,7 +2088,7 @@ watch(
 
   .jump-btn {
     right: 12px;
-    bottom: 128px;
+    bottom: 12px;
   }
 }
 </style>

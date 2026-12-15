@@ -834,14 +834,14 @@ onMounted(() => load(true))
 
 .comments-head h2 {
   margin: 0;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: 24px;
   font-weight: 500;
 }
 
 .comments-count {
   color: var(--muted);
-  font-family: 'DM Mono', monospace;
+  font-family: consolas, Menlo, monospace;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
@@ -873,7 +873,7 @@ onMounted(() => load(true))
   border-radius: 50%;
   background: var(--coral);
   color: #fff;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
 }
 
 .avatar {
@@ -1519,7 +1519,7 @@ onMounted(() => load(true))
   bottom: 22px;
   margin: 0;
   color: #cfd8d3;
-  font-family: 'DM Mono', monospace;
+  font-family: consolas, Menlo, monospace;
   font-size: 12px;
 }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useUiStore } from '@/stores/ui'
@@ -14,6 +14,8 @@ const imStore = useImStore()
 const menuOpen = ref(false)
 /** 反馈弹窗开关：头部「反馈」按钮直接唤起提交表单 */
 const feedbackOpen = ref(false)
+/** 是否已滚过首屏头图：滚过后导航由透明转为白色吸顶条 */
+const scrolled = ref(false)
 
 const displayName = computed(
   () => userStore.userInfo?.name || localStorage.getItem('userName') || '我的账户',
@@ -23,9 +25,13 @@ const avatarUrl = computed(() => userStore.userInfo?.avatar || '')
 const unreadBadge = computed(() =>
   imStore.unreadTotal > 99 ? '99+' : String(imStore.unreadTotal),
 )
+/** 有头图的页面（首页 / 文章列表 / 详情）导航初始为透明叠在头图上 */
+const hasBanner = computed(() => Boolean(route.meta.banner))
+const isClear = computed(() => hasBanner.value && ui.pageHasHero && !scrolled.value)
 
 interface NavItem {
   label: string
+  icon: string
   to: string
   /** 需登录才展示的导航项（如作者发现依赖私有接口） */
   requiresAuth?: boolean
@@ -33,16 +39,23 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
-  { label: '首页', to: '/', match: (path: string) => path === '/' },
-  { label: '文章', to: '/articles', match: (path: string) => path.startsWith('/article') },
+  { label: '首页', icon: 'fas fa-home', to: '/', match: (path: string) => path === '/' },
+  {
+    label: '文章',
+    icon: 'fas fa-archive',
+    to: '/articles',
+    match: (path: string) => path.startsWith('/article'),
+  },
   {
     label: '作者',
+    icon: 'fas fa-users',
     to: '/authors',
     requiresAuth: true,
     match: (path: string) => path.startsWith('/authors'),
   },
   {
     label: '反馈',
+    icon: 'fas fa-comment-dots',
     to: '/feedback',
     requiresAuth: true,
     match: (path: string) => path.startsWith('/feedback'),
@@ -57,14 +70,14 @@ function isActive(item: NavItem) {
   return item.match(route.path)
 }
 
+function onScroll() {
+  scrolled.value = window.scrollY > 60
+}
+
 function go(path: string) {
   menuOpen.value = false
   if (path.includes('#')) {
     const [routePath, hash] = path.split('#')
-    if (route.path === routePath || (routePath === '' && route.path === '/')) {
-      router.push({ path: routePath || '/', hash: `#${hash}` })
-      return
-    }
     router.push({ path: routePath || '/', hash: `#${hash}` })
     return
   }
@@ -95,405 +108,447 @@ async function logout() {
   ui.toast('已退出登录')
   go('/')
 }
+
+onMounted(() => {
+  window.addEventListener('scroll', onScroll, { passive: true })
+  onScroll()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', onScroll)
+})
+
+// 切换页面后菜单自动收起
+watch(
+  () => route.fullPath,
+  () => {
+    menuOpen.value = false
+    onScroll()
+  },
+)
 </script>
 
 <template>
-  <header class="site-header">
-    <div class="header-inner">
-      <button class="brand" type="button" aria-label="BOKEE 首页" @click="go('/')">
-        <span class="brand-mark">B</span><span>BOKEE</span>
-      </button>
+  <div>
+    <header id="site-nav" :class="['nav-bar', { 'is-clear': isClear }]">
+      <div id="blog-info">
+        <a class="site-name" href="/" title="BOKEE" @click.prevent="go('/')">
+          <i class="fas fa-feather-alt site-icon"></i>
+          <span>BOKEE</span>
+        </a>
+      </div>
 
-      <nav class="desktop-nav" aria-label="主导航">
-        <button
-          v-for="item in visibleNavItems"
-          :key="item.label"
-          :class="['nav-link', { active: isActive(item) }]"
-          type="button"
-          @click="go(item.to)"
-        >
-          {{ item.label }}
-        </button>
-      </nav>
-
-      <div class="header-actions">
-        <button
-          class="header-icon"
-          type="button"
-          aria-label="搜索文章"
-          title="搜索"
-          @click="focusSearch"
-        >
-          ⌕
-        </button>
-        <template v-if="userStore.isLoggedIn">
-          <button
-            class="header-icon im-entry"
-            type="button"
-            aria-label="私信"
-            title="私信"
-            @click="go('/messages')"
+      <div id="menus" class="nav-menus">
+        <div class="menus_items">
+          <span
+            v-for="item in visibleNavItems"
+            :key="item.label"
+            class="menus_item"
+            :class="{ active: isActive(item) }"
           >
-            ✉
-            <span v-if="imStore.unreadTotal > 0" class="im-badge">{{ unreadBadge }}</span>
-          </button>
-          <button
-            class="header-icon feedback-entry"
-            type="button"
-            aria-label="提交反馈"
-            title="快速提交反馈"
-            @click="feedbackOpen = true"
-          >
-            ＋ 反馈
-          </button>
-          <button class="write-button" type="button" @click="go('/articles/create')">
-            ＋ 写文章
-          </button>
-          <button class="account" type="button" @click="go('/profile')">
-            <span class="account-avatar">
-              <img v-if="avatarUrl" :src="avatarUrl" :alt="displayName" />
-              <template v-else>{{ displayName.slice(0, 1) }}</template>
+            <a class="site-page" href="javascript:void(0)" @click="go(item.to)">
+              <i :class="['fa-fw', item.icon]"></i>
+              <span>{{ item.label }}</span>
+            </a>
+          </span>
+          <span class="menus_item">
+            <a class="site-page" href="javascript:void(0)" title="搜索文章" @click="focusSearch">
+              <i class="fas fa-search fa-fw"></i>
+              <span>搜索</span>
+            </a>
+          </span>
+          <template v-if="userStore.isLoggedIn">
+            <span class="menus_item">
+              <a
+                class="site-page"
+                href="javascript:void(0)"
+                title="私信"
+                @click="go('/messages')"
+              >
+                <i class="fas fa-envelope fa-fw"></i>
+                <span>私信</span>
+                <em v-if="imStore.unreadTotal > 0" class="nav-badge">{{ unreadBadge }}</em>
+              </a>
             </span>
-            <span class="account-name">{{ displayName }}</span>
-          </button>
-          <button class="logout-inline" type="button" title="退出登录" @click="logout">退出</button>
-        </template>
-        <button v-else class="login-button" type="button" @click="go('/login')">登录 / 注册</button>
-        <button
-          class="menu-button"
-          type="button"
-          aria-label="打开菜单"
-          @click="menuOpen = !menuOpen"
-        >
-          {{ menuOpen ? '×' : '☰' }}
-        </button>
+            <span class="menus_item">
+              <a
+                class="site-page nav-write"
+                href="javascript:void(0)"
+                @click="go('/articles/create')"
+              >
+                <i class="fas fa-pen-nib fa-fw"></i>
+                <span>写文章</span>
+              </a>
+            </span>
+            <span class="menus_item">
+              <a class="site-page nav-account" href="javascript:void(0)" @click="go('/profile')">
+                <span class="nav-avatar">
+                  <img v-if="avatarUrl" :src="avatarUrl" :alt="displayName" />
+                  <template v-else>{{ displayName.slice(0, 1) }}</template>
+                </span>
+                <span class="nav-name">{{ displayName }}</span>
+              </a>
+            </span>
+            <span class="menus_item">
+              <a class="site-page" href="javascript:void(0)" title="退出登录" @click="logout">
+                <i class="fas fa-sign-out-alt fa-fw"></i>
+              </a>
+            </span>
+          </template>
+          <span v-else class="menus_item">
+            <a class="site-page nav-login" href="javascript:void(0)" @click="go('/login')">
+              <i class="fas fa-user fa-fw"></i>
+              <span>登录</span>
+            </a>
+          </span>
+        </div>
+        <div id="toggle-menu">
+          <a class="site-page" href="javascript:void(0)" @click="menuOpen = true">
+            <i class="fas fa-bars fa-fw"></i>
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <!-- 移动端抽屉菜单：沿用模板的 #sidebar 结构 -->
+    <div id="sidebar">
+      <div id="menu-mask" :style="{ display: menuOpen ? 'block' : 'none' }" @click="menuOpen = false"></div>
+      <div id="sidebar-menus" :class="{ open: menuOpen }">
+        <div class="avatar-img is-center">
+          <img v-if="avatarUrl" :src="avatarUrl" :alt="displayName" />
+          <i v-else class="fas fa-user"></i>
+        </div>
+        <div class="sidebar-site-data site-data is-center">
+          <a href="javascript:void(0)" @click="go('/articles')">
+            <div class="headline">文章</div>
+            <div class="length-num">
+              <i class="fas fa-rss"></i>
+            </div>
+          </a>
+          <a href="javascript:void(0)" @click="go('/articles')">
+            <div class="headline">归档</div>
+            <div class="length-num">
+              <i class="fas fa-box-archive"></i>
+            </div>
+          </a>
+          <a href="javascript:void(0)" @click="go('/profile')">
+            <div class="headline">我的</div>
+            <div class="length-num">
+              <i class="fas fa-id-card"></i>
+            </div>
+          </a>
+        </div>
+        <hr class="custom-hr" />
+        <div class="menus_items">
+          <div v-for="item in visibleNavItems" :key="item.label" class="menus_item">
+            <a class="site-page" href="javascript:void(0)" @click="go(item.to)">
+              <i :class="['fa-fw', item.icon]"></i>
+              <span>{{ item.label }}</span>
+            </a>
+          </div>
+          <template v-if="userStore.isLoggedIn">
+            <div class="menus_item">
+              <a class="site-page" href="javascript:void(0)" @click="go('/articles/create')">
+                <i class="fas fa-pen-nib fa-fw"></i>
+                <span>写文章</span>
+              </a>
+            </div>
+            <div class="menus_item">
+              <a class="site-page" href="javascript:void(0)" @click="go('/my-articles')">
+                <i class="fas fa-book fa-fw"></i>
+                <span>我的文章</span>
+              </a>
+            </div>
+            <div class="menus_item">
+              <a class="site-page" href="javascript:void(0)" @click="go('/my/bookmarks')">
+                <i class="fas fa-bookmark fa-fw"></i>
+                <span>我的收藏</span>
+              </a>
+            </div>
+            <div class="menus_item">
+              <a class="site-page" href="javascript:void(0)" @click="go('/my/follows')">
+                <i class="fas fa-user-friends fa-fw"></i>
+                <span>我的关注</span>
+              </a>
+            </div>
+            <div class="menus_item">
+              <a class="site-page" href="javascript:void(0)" @click="go('/messages')">
+                <i class="fas fa-envelope fa-fw"></i>
+                <span>私信</span>
+              </a>
+            </div>
+            <div class="menus_item">
+              <a class="site-page" href="javascript:void(0)" @click="go('/profile')">
+                <i class="fas fa-id-card fa-fw"></i>
+                <span>个人中心</span>
+              </a>
+            </div>
+            <div v-if="userStore.isAdmin" class="menus_item">
+              <a class="site-page" href="javascript:void(0)" @click="go('/users')">
+                <i class="fas fa-user-cog fa-fw"></i>
+                <span>用户管理</span>
+              </a>
+            </div>
+            <div class="menus_item">
+              <a class="site-page" href="javascript:void(0)" @click="logout">
+                <i class="fas fa-sign-out-alt fa-fw"></i>
+                <span>退出登录</span>
+              </a>
+            </div>
+          </template>
+          <template v-else>
+            <div class="menus_item">
+              <a class="site-page" href="javascript:void(0)" @click="go('/login')">
+                <i class="fas fa-user fa-fw"></i>
+                <span>登录</span>
+              </a>
+            </div>
+            <div class="menus_item">
+              <a class="site-page" href="javascript:void(0)" @click="go('/register')">
+                <i class="fas fa-user-plus fa-fw"></i>
+                <span>注册</span>
+              </a>
+            </div>
+          </template>
+        </div>
       </div>
     </div>
 
-    <nav v-if="menuOpen" class="mobile-nav" aria-label="移动端导航">
-      <button
-        v-for="item in visibleNavItems"
-        :key="item.label"
-        :class="{ active: isActive(item) }"
-        type="button"
-        @click="go(item.to)"
-      >
-        {{ item.label }}
-      </button>
-      <template v-if="userStore.isLoggedIn">
-        <button type="button" @click="go('/articles/create')">写文章</button>
-        <button type="button" @click="go('/my-articles')">我的文章</button>
-        <button type="button" @click="go('/my/bookmarks')">我的收藏</button>
-        <button type="button" @click="go('/my/follows')">我的关注</button>
-        <button type="button" @click="go('/messages')">
-          私信
-          <span v-if="imStore.unreadTotal > 0" class="nav-badge">{{ unreadBadge }}</span>
-        </button>
-        <button type="button" @click="go('/feedback')">反馈中心</button>
-        <button type="button" @click="go('/profile')">个人中心</button>
-        <button v-if="userStore.isAdmin" type="button" @click="go('/users')">用户管理</button>
-        <button type="button" @click="logout">退出登录</button>
-      </template>
-      <template v-else>
-        <button type="button" @click="go('/login')">登录</button>
-        <button type="button" @click="go('/register')">注册</button>
-      </template>
-    </nav>
-
     <FeedbackModal :open="feedbackOpen" @close="feedbackOpen = false" />
-  </header>
+  </div>
 </template>
 
 <style scoped>
-.site-header {
-  position: sticky;
+.nav-bar {
+  position: fixed;
   top: 0;
-  z-index: 20;
-  border-bottom: 1px solid var(--line);
-  background: rgba(251, 250, 247, 0.94);
-  backdrop-filter: blur(12px);
-}
-
-.header-inner {
-  max-width: var(--max);
-  min-height: 76px;
-  margin: 0 auto;
-  padding: 0 28px;
+  left: 0;
+  z-index: 100;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 24px;
+  padding: 0 36px;
+  width: 100%;
+  height: 60px;
+  background: rgba(255, 255, 255, 0.8);
+  box-shadow: 0 5px 6px -5px rgba(133, 133, 133, 0.6);
+  color: var(--font-color);
+  transition: background 0.3s, box-shadow 0.3s, color 0.3s;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0;
-  color: var(--ink);
+/* 叠在头图之上时：透明底 + 白字，与模板首屏一致 */
+.nav-bar.is-clear {
   background: transparent;
-  font-size: 19px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
+  box-shadow: none;
+  color: var(--light-grey);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
-.brand-mark {
-  width: 31px;
-  height: 31px;
-  display: grid;
-  place-items: center;
-  background: var(--coral);
-  color: #fff;
-  font-size: 17px;
-  transform: rotate(-7deg);
+#blog-info {
+  flex: 1;
+  min-width: 0;
 }
 
-.desktop-nav {
+#blog-info .site-name {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  font-size: 1.3em;
+  font-weight: bold;
+  letter-spacing: 0.02em;
+  text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.15);
+}
+
+.nav-bar:not(.is-clear) #blog-info .site-name {
+  text-shadow: none;
+}
+
+#blog-info .site-icon {
+  margin-right: 8px;
+  font-size: 0.9em;
+  color: var(--btn-bg);
+}
+
+.nav-menus {
   display: flex;
   align-items: center;
-  gap: 6px;
 }
 
-.nav-link {
+.menus_items {
+  display: flex;
+  align-items: center;
+}
+
+.menus_item {
+  display: inline-block;
+  padding-left: 14px;
+}
+
+.site-page {
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 10px 13px;
-  color: var(--muted);
-  background: transparent;
-  font-size: 13px;
-  font-weight: 650;
+  padding-bottom: 4px;
+  color: inherit;
+  font-size: 0.92em;
+  white-space: nowrap;
+  text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.3);
 }
 
-.nav-link:hover,
-.nav-link.active {
-  color: var(--ink);
+.nav-bar:not(.is-clear) .site-page {
+  text-shadow: none;
 }
 
-.nav-link.active::after {
+.site-page i {
+  font-size: 0.95em;
+}
+
+/* 悬停/选中下划线，与模板菜单同款 */
+.site-page::after {
   content: '';
   position: absolute;
-  left: 13px;
-  right: 13px;
-  bottom: 4px;
-  height: 2px;
-  background: var(--coral);
+  bottom: 0;
+  left: 0;
+  width: 0;
+  height: 3px;
+  background: var(--hr-before-color);
+  transition: width 0.3s ease-in-out;
+}
+
+.site-page:hover::after,
+.menus_item.active .site-page::after {
+  width: 100%;
+}
+
+.site-page:hover {
+  color: var(--white);
+}
+
+.nav-bar:not(.is-clear) .site-page:hover {
+  color: var(--btn-bg);
+}
+
+.menus_item.active .site-page {
+  color: var(--white);
+}
+
+.nav-bar:not(.is-clear) .menus_item.active .site-page {
+  color: var(--btn-bg);
 }
 
 .nav-badge {
-  min-width: 16px;
-  padding: 1px 4px;
-  border-radius: 8px;
-  background: var(--coral);
-  color: #fff;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1.5;
-  text-align: center;
-}
-
-.im-entry {
-  position: relative;
-  font-size: 15px;
-}
-
-.im-entry:hover {
-  border-color: var(--coral);
-  color: var(--coral-dark);
-}
-
-.im-badge {
-  position: absolute;
-  top: -6px;
-  right: -6px;
   min-width: 15px;
+  margin-left: 2px;
   padding: 0 4px;
   border-radius: 8px;
-  background: var(--coral);
+  background: var(--btn-hover-color);
   color: #fff;
-  font-size: 9px;
-  font-weight: 700;
+  font-size: 0.72em;
+  font-style: normal;
   line-height: 15px;
   text-align: center;
+  text-shadow: none;
 }
 
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.nav-write {
+  padding: 3px 14px;
+  border-radius: 6px;
+  background: var(--btn-bg);
+  color: var(--white);
+  box-shadow: 0 2px 4px rgba(73, 177, 245, 0.24);
+  transition: background 0.3s, box-shadow 0.3s;
 }
 
-.header-icon,
-.menu-button {
-  width: 37px;
-  height: 37px;
+.nav-write:hover,
+.nav-bar:not(.is-clear) .nav-write:hover {
+  background: var(--btn-hover-color);
+  color: var(--white);
+  box-shadow: 0 4px 10px rgba(255, 114, 66, 0.26);
+}
+
+/* 写文章按钮不再使用下划线指示 */
+.nav-write::after {
+  display: none;
+}
+
+.nav-avatar {
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--ink);
-  font-size: 16px;
-}
-
-.header-icon:hover,
-.menu-button:hover {
-  border-color: var(--ink);
-}
-
-.feedback-entry {
-  width: auto;
-  min-width: 37px;
-  padding: 0 11px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-
-.feedback-entry:hover {
-  border-color: var(--coral);
-  color: var(--coral-dark);
-}
-
-.write-button,
-.login-button {
-  padding: 10px 15px;
-  background: var(--ink);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.write-button {
-  background: var(--coral);
-}
-
-.write-button:hover {
-  background: var(--coral-dark);
-}
-
-.login-button:hover {
-  background: var(--coral);
-}
-
-.account {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 4px 4px 4px;
-  background: transparent;
-}
-
-.account-avatar {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
   overflow: hidden;
-  background: var(--ink);
+  border-radius: 50%;
+  background: var(--btn-bg);
   color: #fff;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 0.8em;
+  text-shadow: none;
 }
 
-.account-avatar img {
+.nav-avatar img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.account-name {
-  max-width: 110px;
+.nav-name {
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  font-weight: 700;
 }
 
-.account:hover .account-name {
-  color: var(--coral-dark);
+.nav-login {
+  color: inherit;
 }
 
-.logout-inline {
-  padding: 5px 8px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.logout-inline:hover {
-  color: var(--coral-dark);
-}
-
-.menu-button {
+#toggle-menu {
   display: none;
+  padding-left: 14px;
 }
 
-.mobile-nav {
-  display: none;
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-  padding: 8px 20px 13px;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
+/* 抽屉里的头像：没有头像时用浅蓝底 + 图标占位 */
+#sidebar-menus .avatar-img {
+  display: grid;
+  place-items: center;
+  background: rgba(73, 177, 245, 0.16);
+  color: var(--btn-bg);
+  font-size: 34px;
 }
 
-.mobile-nav button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 10px 4px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
+#toggle-menu .site-page {
+  font-size: 1.1em;
 }
 
-.mobile-nav button.active,
-.mobile-nav button:hover {
-  color: var(--ink);
-}
-
-@media (max-width: 880px) {
-  .header-inner {
-    padding: 0 20px;
+@media screen and (max-width: 1100px) {
+  .nav-name {
+    display: none;
   }
+}
 
-  .desktop-nav {
+/* 中等宽度先收起文字，只留图标，避免导航挤成两行 */
+@media screen and (max-width: 980px) {
+  .nav-menus .menus_items .site-page span {
     display: none;
   }
 
-  .menu-button {
-    display: grid;
-  }
-
-  .mobile-nav {
-    display: grid;
+  .nav-write {
+    padding: 3px 10px;
   }
 }
 
-@media (max-width: 600px) {
-  .header-inner {
-    min-height: 67px;
+@media screen and (max-width: 768px) {
+  .nav-bar {
     padding: 0 16px;
   }
 
-  .write-button,
-  .logout-inline,
-  .account-name {
+  .nav-menus .menus_items {
     display: none;
   }
 
-  .login-button {
-    padding: 9px 11px;
-  }
-
-  .mobile-nav {
-    grid-template-columns: repeat(3, 1fr);
-    padding-left: 16px;
-    padding-right: 16px;
+  #toggle-menu {
+    display: block;
   }
 }
 </style>

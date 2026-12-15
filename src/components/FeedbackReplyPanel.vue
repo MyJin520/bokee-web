@@ -25,47 +25,95 @@ const replyTo = ref<FeedbackReply | null>(null)
 const listRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLTextAreaElement | null>(null)
 
+/** 折叠状态下每条顶层回复最多展示几条子回复，与文章评论区一致 */
+const PREVIEW_REPLIES = 2
+/** 已展开全部子回复的顶层回复 ID */
+const expandedThreads = ref(new Set<number>())
+
+interface ReplyEntry {
+  reply: FeedbackReply
+  /** 被回复的人，用于「回复 @某某：」前缀 */
+  to: FeedbackReply['user']
+}
+
+interface ReplyThread {
+  root: FeedbackReply
+  replies: ReplyEntry[]
+}
+
 /**
- * 按父子关系归组后深度优先拍平：子回复紧跟它的父回复，不再按创建顺序平铺。
- * 否则子回复会落在"创建它时最后一条顶层回复"下面，看起来像挂错了对象。
- * 父回复不在当前页时按顶层展示；深度超过一层仍归到第一层缩进，避免过深。
+ * 归组成「顶层回复 + 其下的子回复」，与文章评论区的两层结构保持一致：
+ * 子回复不再按深度层层缩进，而是挂到所属顶层回复下面，靠「回复 @某某：」交代指向。
+ * 父回复不在当前分页里时，该条按顶层展示，避免凭空消失。
  */
-const items = computed(() => {
+const threads = computed<ReplyThread[]>(() => {
   const byId = new Map(replies.value.map((item) => [item.id, item]))
-  const byParent = new Map<number, FeedbackReply[]>()
+  const list: ReplyThread[] = []
+  const threadOf = new Map<number, ReplyThread>()
 
   for (const reply of replies.value) {
-    const key = reply.parentId || 0
-    const siblings = byParent.get(key)
-    if (siblings) siblings.push(reply)
-    else byParent.set(key, [reply])
+    if (reply.parentId) continue
+    const thread: ReplyThread = { root: reply, replies: [] }
+    list.push(thread)
+    threadOf.set(reply.id, thread)
   }
 
-  const flat: Array<{ reply: FeedbackReply; parent: FeedbackReply | null; depth: number }> = []
-  const visited = new Set<number>()
+  for (const reply of replies.value) {
+    if (!reply.parentId) continue
 
-  function walk(parent: FeedbackReply | null, parentId: number, depth: number) {
-    if (visited.has(parentId)) return
-    visited.add(parentId)
+    // 顺着 parentId 往上找到所属顶层回复（限制层数，防止脏数据造成死循环）
+    let cursor: FeedbackReply | undefined = byId.get(reply.parentId)
+    let guard = 0
+    while (cursor?.parentId && guard < 32) {
+      cursor = byId.get(cursor.parentId)
+      guard += 1
+    }
 
-    for (const reply of byParent.get(parentId) ?? []) {
-      flat.push({ reply, parent, depth })
-      walk(reply, reply.id, depth + 1)
+    const thread = cursor ? threadOf.get(cursor.id) : undefined
+    const entry: ReplyEntry = { reply, to: byId.get(reply.parentId)?.user ?? null }
+    if (thread) {
+      thread.replies.push(entry)
+    } else {
+      // 父回复还没加载到：单独当一条顶层回复，至少还能看到内容
+      const orphan: ReplyThread = { root: reply, replies: [] }
+      list.push(orphan)
+      threadOf.set(reply.id, orphan)
     }
   }
 
-  walk(null, 0, 0)
-
-  // 父回复还没加载到的（分页翻到后面才出现），按顶层补齐，不能凭空消失
-  for (const reply of replies.value) {
-    if (!visited.has(reply.id) && reply.parentId) {
-      flat.push({ reply, parent: byId.get(reply.parentId) ?? null, depth: 0 })
-      walk(reply, reply.id, 1)
-    }
-  }
-
-  return flat
+  return list
 })
+
+/** 默认只露前两条子回复，其余折叠成「展开 N 条回复」 */
+function visibleReplies(thread: ReplyThread): ReplyEntry[] {
+  if (expandedThreads.value.has(thread.root.id) || thread.replies.length <= PREVIEW_REPLIES) {
+    return thread.replies
+  }
+  return thread.replies.slice(0, PREVIEW_REPLIES)
+}
+
+function toggleReplies(id: number) {
+  if (expandedThreads.value.has(id)) {
+    expandedThreads.value.delete(id)
+  } else {
+    expandedThreads.value.add(id)
+  }
+}
+
+/** 相对时间，与文章评论区保持同一种读法 */
+function timeLabel(value: string): string {
+  const time = new Date(value).getTime()
+  if (Number.isNaN(time)) return ''
+  const minutes = Math.floor((Date.now() - time) / 60_000)
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return `${minutes} 分钟前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  if (days === 1) return '昨天'
+  if (days < 30) return `${days} 天前`
+  return new Date(value).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+}
 
 const remaining = computed(() => Math.max(0, total.value - replies.value.length))
 const canSubmit = computed(() => content.value.trim().length > 0 && !submitting.value)
@@ -78,12 +126,6 @@ function statusLabel(status: FeedbackListItem['status']) {
   return FEEDBACK_STATUS_LABELS[status] ?? status
 }
 
-/** 被回复内容的单行摘要，避免子回复离父回复太远时失去上下文 */
-function excerpt(text: string, max = 60) {
-  const flat = text.replace(/\s+/g, ' ').trim()
-  return flat.length > max ? `${flat.slice(0, max)}…` : flat
-}
-
 function resetState() {
   replies.value = []
   total.value = 0
@@ -92,6 +134,7 @@ function resetState() {
   error.value = ''
   content.value = ''
   replyTo.value = null
+  expandedThreads.value = new Set()
 }
 
 function scrollToBottom() {
@@ -169,6 +212,16 @@ async function submit() {
     total.value += 1
     content.value = ''
     replyTo.value = null
+    // 新回复挂在所属顶层回复的折叠区里会看不见，先展开这个线程
+    if (created.parentId) {
+      let cursor = replies.value.find((item) => item.id === created.parentId)
+      let guard = 0
+      while (cursor?.parentId && guard < 32) {
+        cursor = replies.value.find((item) => item.id === cursor?.parentId)
+        guard += 1
+      }
+      if (cursor) expandedThreads.value.add(cursor.id)
+    }
     ui.toast('回复已发表')
     emit('updated')
     await nextTick()
@@ -245,55 +298,111 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             </button>
           </div>
           <template v-else>
-            <p v-if="!items.length" class="empty-hint">还没有人回复，来说两句。</p>
-            <ul v-else ref="listRef" class="reply-list">
+            <p v-if="!threads.length" class="empty-hint">还没有人回复，来说两句。</p>
+            <ul v-else ref="listRef" class="comment-list">
               <li
-                v-for="item in items"
-                :key="item.reply.id"
-                :data-reply-id="item.reply.id"
-                :class="['reply-item', { nested: item.depth > 0, 'nested-deep': item.depth > 1 }]"
+                v-for="thread in threads"
+                :key="thread.root.id"
+                :data-reply-id="thread.root.id"
+                class="comment"
               >
-                <span class="user-avatar">
+                <span class="avatar sm">
                   <img
-                    v-if="item.reply.user?.avatar"
-                    :src="item.reply.user.avatar"
-                    :alt="item.reply.user?.name"
+                    v-if="thread.root.user?.avatar"
+                    :src="thread.root.user.avatar"
+                    :alt="thread.root.user?.name"
                   />
-                  <template v-else>{{ initialOf(item.reply.user?.name ?? '') }}</template>
+                  <template v-else>{{ initialOf(thread.root.user?.name ?? '') }}</template>
                 </span>
-                <div class="reply-main">
-                  <div class="reply-head">
-                    <strong class="reply-name">{{ item.reply.user?.name ?? '匿名用户' }}</strong>
-                    <span v-if="item.reply.isAdmin" class="official-tag">官方</span>
-                    <time class="reply-time mono">{{
-                      formatDate(item.reply.createdAt, true)
-                    }}</time>
+
+                <div class="comment-body">
+                  <div class="meta">
+                    <span class="name">{{ thread.root.user?.name ?? '匿名用户' }}</span>
+                    <span v-if="thread.root.isAdmin" class="badge-author">官方</span>
+                  </div>
+
+                  <p class="comment-text">{{ thread.root.content }}</p>
+
+                  <div class="sub">
+                    <span class="c-time">{{ timeLabel(thread.root.createdAt) }}</span>
                     <button
-                      class="text-button reply-action"
                       type="button"
-                      @click="pickReplyTarget(item.reply)"
+                      class="link-btn"
+                      @click="pickReplyTarget(thread.root)"
                     >
                       回复
                     </button>
                   </div>
-                  <p v-if="item.parent" class="reply-parent">
-                    回复
-                    <strong class="reply-target">{{ item.parent.user?.name ?? '匿名用户' }}</strong>
-                    ：{{ excerpt(item.parent.content) }}
-                  </p>
-                  <p class="reply-content">{{ item.reply.content }}</p>
+
+                  <div v-if="thread.replies.length" class="replies">
+                    <div
+                      v-for="entry in visibleReplies(thread)"
+                      :key="entry.reply.id"
+                      :data-reply-id="entry.reply.id"
+                      class="reply"
+                    >
+                      <span class="avatar xs">
+                        <img
+                          v-if="entry.reply.user?.avatar"
+                          :src="entry.reply.user.avatar"
+                          :alt="entry.reply.user?.name"
+                        />
+                        <template v-else>{{ initialOf(entry.reply.user?.name ?? '') }}</template>
+                      </span>
+
+                      <div class="reply-body">
+                        <div class="meta">
+                          <span class="name">{{ entry.reply.user?.name ?? '匿名用户' }}</span>
+                          <span v-if="entry.reply.isAdmin" class="badge-author">官方</span>
+                        </div>
+
+                        <p class="comment-text">
+                          <span v-if="entry.to" class="reply-to"
+                            >回复 @{{ entry.to.name }}：</span
+                          >{{ entry.reply.content }}
+                        </p>
+
+                        <div class="sub">
+                          <span class="c-time">{{ timeLabel(entry.reply.createdAt) }}</span>
+                          <button
+                            type="button"
+                            class="link-btn"
+                            @click="pickReplyTarget(entry.reply)"
+                          >
+                            回复
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      v-if="thread.replies.length > PREVIEW_REPLIES"
+                      class="expand-btn"
+                      type="button"
+                      @click="toggleReplies(thread.root.id)"
+                    >
+                      {{
+                        expandedThreads.has(thread.root.id)
+                          ? '收起回复'
+                          : `展开 ${thread.replies.length - PREVIEW_REPLIES} 条回复`
+                      }}
+                      <span class="chevron" :class="{ up: expandedThreads.has(thread.root.id) }"
+                        >⌄</span
+                      >
+                    </button>
+                  </div>
                 </div>
               </li>
             </ul>
 
             <button
               v-if="remaining > 0"
-              class="btn btn-outline btn-sm load-more"
+              class="more-replies"
               type="button"
               :disabled="loading"
               @click="loadMore"
             >
-              {{ loading ? '加载中…' : `加载更多（还有 ${remaining} 条）` }}
+              {{ loading ? '加载中…' : `加载其余 ${remaining} 条讨论 ↓` }}
             </button>
           </template>
         </div>
@@ -359,7 +468,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .panel-title {
   margin: 10px 0 6px;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: 28px;
   font-weight: 500;
 }
@@ -487,117 +596,195 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   text-align: center;
 }
 
-.reply-list {
-  margin: 0;
-  padding: 8px 0 0;
+/*
+ * 讨论列表的排版与文章评论区（CommentSection.vue）保持一致：
+ * 头像在左、昵称在上、时间与「回复」在下，子回复缩进一层并共用同一套字号与间距。
+ * 这里的数值与那边逐项对齐，改动时请两边一起看。
+ */
+.comment-list {
+  margin: 6px 0 0;
+  padding: 0;
   list-style: none;
-  max-height: 46vh;
-  overflow-y: auto;
 }
 
-.reply-item {
-  display: flex;
+.comment {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
   gap: 10px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--line);
+  padding: 18px 0;
+  border-top: 1px solid rgba(24, 34, 31, 0.06);
 }
 
-.reply-item.nested {
-  margin-left: 26px;
-  padding-left: 14px;
-  border-left: 2px solid var(--coral-tint);
+.comment:first-child {
+  border-top: 0;
 }
 
-/* 二级及更深的回复再往里缩，避免和一层回复混在一起 */
-.reply-item.nested.nested-deep {
-  margin-left: 52px;
-}
-
-.user-avatar {
-  width: 26px;
-  height: 26px;
-  flex-shrink: 0;
+.avatar {
   display: grid;
   place-items: center;
-  border-radius: 50%;
   overflow: hidden;
-  background: var(--ink);
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--coral);
   color: #fff;
-  font-size: 10px;
-  font-weight: 700;
+  font-size: 13px;
 }
 
-.user-avatar img {
+.avatar.sm {
+  width: 34px;
+  height: 34px;
+}
+
+.avatar.xs {
+  width: 26px;
+  height: 26px;
+  font-size: 11px;
+}
+
+.avatar img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.reply-main {
-  flex: 1;
+.comment-body,
+.reply-body {
   min-width: 0;
 }
 
-.reply-head {
+.meta {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+  margin-bottom: 3px;
 }
 
-.reply-name {
-  font-size: 12px;
-  font-weight: 700;
+.name {
+  color: #7f8b86;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
-.official-tag {
-  padding: 2px 6px;
+.badge-author {
+  padding: 0 5px;
+  border-radius: 3px;
   background: var(--coral-tint);
   color: var(--coral-dark);
   font-size: 9px;
   font-weight: 800;
-  letter-spacing: 0.06em;
+  line-height: 15px;
+  letter-spacing: 0.04em;
 }
 
-.reply-time {
-  color: var(--muted);
-  font-size: 10px;
-}
-
-.reply-action {
-  margin-left: auto;
-  font-size: 11px;
-}
-
-.reply-content {
-  margin: 6px 0 0;
-  font-size: 13px;
-  line-height: 1.7;
+.comment-text {
+  margin: 0 0 8px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.72;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-/* 被回复的那句：单行截断，跟正文区分开，避免误读成回复内容 */
-.reply-parent {
-  margin: 6px 0 0;
-  padding: 4px 8px;
-  border-left: 2px solid var(--line);
-  background: var(--paper);
+.reply-to {
   color: var(--muted);
-  font-size: 10px;
-  line-height: 1.5;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.reply-target {
-  color: var(--ink);
+.sub {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.c-time {
+  color: #a2ada8;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #8b9691;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.link-btn:hover {
+  color: var(--coral-dark);
+}
+
+.replies {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.reply {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.reply .comment-text {
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+/* 展开按钮与回复文字左对齐，避开头像列 */
+.replies .expand-btn {
+  align-self: flex-start;
+  margin-left: 36px;
+}
+
+.expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #8b9691;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.expand-btn:hover {
+  color: var(--coral-dark);
+}
+
+.chevron {
+  display: inline-block;
+  line-height: 1;
+  transition: transform 0.18s ease;
+}
+
+.chevron.up {
+  transform: rotate(180deg);
+}
+
+.more-replies {
+  display: block;
+  width: 100%;
+  margin: 14px 0 4px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
   font-weight: 700;
 }
 
-.load-more {
-  margin: 14px 0 4px;
+.more-replies:hover:not(:disabled) {
+  border-color: var(--coral);
+  color: var(--coral-dark);
+}
+
+.more-replies:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .panel-foot {
@@ -621,7 +808,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .counter {
   margin: 6px 0 0;
   color: var(--muted);
-  font-family: 'DM Mono', monospace;
+  font-family: consolas, Menlo, monospace;
   font-size: 10px;
 }
 

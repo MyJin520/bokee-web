@@ -33,6 +33,9 @@ const errors = ref<{ title?: string; content?: string; cover?: string }>({})
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 const MAX_SIZE = 32 * 1024 * 1024
 
+/** 正文字数（不含空白）：给作者一个篇幅参考 */
+const wordCount = computed(() => content.value.replace(/\s/g, '').length)
+
 async function loadArticle() {
   if (!props.articleId) return
   loading.value = true
@@ -209,219 +212,358 @@ onMounted(loadArticle)
   </div>
 
   <form v-else class="editor" @submit.prevent="submit">
-    <label class="field-label"><span class="required">*</span> 文章标题</label>
-    <input
-      v-model="title"
-      class="field-input title-input serif"
-      type="text"
-      placeholder="给文章起一个值得回看的标题"
-      maxlength="200"
-    />
-    <p v-if="errors.title" class="form-error">{{ errors.title }}</p>
+    <div class="editor-grid">
+      <!-- 主编辑区：标题、摘要、正文 -->
+      <div class="editor-main">
+        <section class="panel compose-head">
+          <input
+            v-model="title"
+            class="title-input"
+            type="text"
+            placeholder="给文章起一个值得回看的标题"
+            maxlength="200"
+            aria-label="文章标题"
+          />
+          <p v-if="errors.title" class="form-error">{{ errors.title }}</p>
+          <textarea
+            v-model="summary"
+            class="summary-input"
+            rows="2"
+            placeholder="用一两句话概括这篇文章（可留空，列表页会展示）"
+            maxlength="300"
+            aria-label="文章摘要"
+          ></textarea>
+        </section>
 
-    <label class="field-label">文章摘要</label>
-    <textarea
-      v-model="summary"
-      class="field-area"
-      rows="2"
-      placeholder="一到两句话概括这篇文章（可留空，列表页会展示）"
-      maxlength="300"
-    ></textarea>
+        <section class="panel compose-body">
+          <div class="panel-head">
+            <div class="panel-title">
+              <i class="fas fa-align-left"></i>
+              <span>正文</span>
+              <em>支持 Markdown</em>
+            </div>
+            <div class="editor-tabs" role="tablist" aria-label="编辑模式">
+              <button
+                :class="['tab', { active: tab === 'write' }]"
+                type="button"
+                role="tab"
+                :aria-selected="tab === 'write'"
+                @click="tab = 'write'"
+              >
+                写作
+              </button>
+              <button
+                :class="['tab', { active: tab === 'split' }]"
+                type="button"
+                role="tab"
+                :aria-selected="tab === 'split'"
+                @click="tab = 'split'"
+              >
+                分屏
+              </button>
+              <button
+                :class="['tab', { active: tab === 'preview' }]"
+                type="button"
+                role="tab"
+                :aria-selected="tab === 'preview'"
+                @click="tab = 'preview'"
+              >
+                预览
+              </button>
+            </div>
+          </div>
 
-    <label class="field-label">封面图片</label>
-    <div class="cover-editor">
-      <div v-if="cover && !coverBroken" class="cover-preview">
-        <img :src="cover" alt="封面预览" @error="onCoverError" />
-        <button class="text-button" type="button" @click="removeCover">移除封面 ×</button>
+          <textarea
+            v-show="tab === 'write'"
+            v-model="content"
+            class="content-area"
+            rows="24"
+            placeholder="# 在这里开始书写&#10;&#10;支持 Markdown 语法：标题、列表、引用、代码块、图片、链接…"
+          ></textarea>
+
+          <div v-show="tab === 'split'" class="split-pane">
+            <textarea
+              ref="editorRef"
+              v-model="content"
+              class="content-area split-editor"
+              placeholder="# 在这里开始书写&#10;&#10;支持 Markdown 语法：标题、列表、引用、代码块、图片、链接…"
+              @scroll="syncScroll('editor')"
+            ></textarea>
+            <div
+              ref="previewRef"
+              class="markdown-body split-preview"
+              v-html="previewHtml"
+              @scroll="syncScroll('preview')"
+            ></div>
+          </div>
+
+          <div v-show="tab === 'preview'" class="markdown-body preview-pane" v-html="previewHtml"></div>
+          <p v-if="errors.content" class="form-error">{{ errors.content }}</p>
+
+          <div class="editor-status">
+            <span class="status-tip">
+              <i class="fas fa-circle-info"></i>
+              快捷键：Tab 缩进，支持标题 / 列表 / 引用 / 代码块 / 图片 / 链接
+            </span>
+            <span class="status-count">{{ wordCount }} 字</span>
+          </div>
+        </section>
       </div>
-      <div v-else class="cover-placeholder">暂无封面</div>
-      <div class="cover-actions">
-        <button class="btn btn-outline btn-sm" type="button" :disabled="uploading" @click="pickCover">
-          {{ uploading ? '上传中…' : '上传封面' }}
-        </button>
-        <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/gif,image/webp" hidden @change="onCoverChange" />
-        <span class="cover-hint">支持 JPG / PNG / GIF / WebP，≤32MB</span>
-      </div>
-      <div class="cover-url">
-        <input v-model="coverUrlInput" class="field-input" type="url" placeholder="或粘贴图片 URL 后点击应用" />
-        <button class="text-button" type="button" @click="applyCoverUrl">应用</button>
-      </div>
-      <p v-if="errors.cover" class="form-error">{{ errors.cover }}</p>
-    </div>
 
-    <div class="content-head">
-      <label class="field-label" style="margin: 0"><span class="required">*</span> 正文内容（支持 Markdown）</label>
-      <div class="editor-tabs">
-        <button :class="['tab', { active: tab === 'write' }]" type="button" @click="tab = 'write'">写作</button>
-        <button :class="['tab', { active: tab === 'split' }]" type="button" @click="tab = 'split'">分屏</button>
-        <button :class="['tab', { active: tab === 'preview' }]" type="button" @click="tab = 'preview'">预览</button>
-      </div>
-    </div>
+      <!-- 侧栏：封面与发布设置 -->
+      <aside class="editor-side">
+        <section class="panel">
+          <div class="panel-title">
+            <i class="fas fa-image"></i>
+            <span>封面图片</span>
+          </div>
+          <div class="cover-box" :class="{ 'has-cover': cover && !coverBroken }">
+            <img
+              v-if="cover && !coverBroken"
+              :src="cover"
+              alt="封面预览"
+              @error="onCoverError"
+            />
+            <div v-else class="cover-empty" @click="pickCover">
+              <i class="fas fa-cloud-upload-alt"></i>
+              <span>{{ uploading ? '上传中…' : '点击上传封面' }}</span>
+            </div>
+          </div>
+          <div class="cover-actions">
+            <button class="btn btn-outline btn-sm" type="button" :disabled="uploading" @click="pickCover">
+              {{ uploading ? '上传中…' : '上传封面' }}
+            </button>
+            <button v-if="cover && !coverBroken" class="text-button" type="button" @click="removeCover">
+              移除
+            </button>
+          </div>
+          <input
+            ref="fileInput"
+            type="file"
+            accept="image/jpeg,image/png,image/gif,image/webp"
+            hidden
+            @change="onCoverChange"
+          />
+          <div class="cover-url">
+            <input
+              v-model="coverUrlInput"
+              class="field-input"
+              type="url"
+              placeholder="或粘贴图片 URL"
+              aria-label="封面图片地址"
+            />
+            <button class="text-button" type="button" @click="applyCoverUrl">应用</button>
+          </div>
+          <p class="cover-hint">支持 JPG / PNG / GIF / WebP，≤32MB</p>
+          <p v-if="errors.cover" class="form-error">{{ errors.cover }}</p>
+        </section>
 
-    <textarea
-      v-show="tab === 'write'"
-      v-model="content"
-      class="field-area content-area mono"
-      rows="20"
-      placeholder="# 在这里开始书写&#10;&#10;支持 Markdown 语法：标题、列表、引用、代码块、图片、链接…"
-    ></textarea>
+        <section class="panel">
+          <div class="panel-title">
+            <i class="fas fa-paper-plane"></i>
+            <span>发布设置</span>
+          </div>
+          <label class="toggle-row">
+            <input v-model="isShow" type="checkbox" />
+            <span>公开文章</span>
+            <em>取消后仅自己可见</em>
+          </label>
+          <label v-if="isEdit" class="toggle-row">
+            <input v-model="isTop" type="checkbox" />
+            <span>置顶</span>
+            <em>首页优先展示</em>
+          </label>
+          <div class="publish-actions">
+            <button class="btn btn-block" type="submit" :disabled="submitting">
+              <i :class="submitting ? 'fas fa-spinner fa-spin' : 'fas fa-pen-nib'"></i>
+              {{ submitting ? '保存中…' : isEdit ? '保存修改' : '发表文章' }}
+            </button>
+            <router-link class="btn btn-outline btn-block" to="/my-articles">取消</router-link>
+          </div>
+          <p class="cover-hint">发表后仍可在「我的文章」里继续编辑。</p>
+        </section>
 
-    <div v-show="tab === 'split'" class="split-pane">
-      <textarea
-        ref="editorRef"
-        v-model="content"
-        class="field-area content-area mono split-editor"
-        placeholder="# 在这里开始书写&#10;&#10;支持 Markdown 语法：标题、列表、引用、代码块、图片、链接…"
-        @scroll="syncScroll('editor')"
-      ></textarea>
-      <div
-        ref="previewRef"
-        class="markdown-body preview-pane split-preview"
-        v-html="previewHtml"
-        @scroll="syncScroll('preview')"
-      ></div>
-    </div>
-
-    <div v-show="tab === 'preview'" class="markdown-body preview-pane" v-html="previewHtml"></div>
-    <p v-if="errors.content" class="form-error">{{ errors.content }}</p>
-
-    <label class="top-toggle">
-      <input v-model="isShow" type="checkbox" />
-      <span>设为公开文章（勾选后所有人可见，取消则仅自己可见）</span>
-    </label>
-
-    <label v-if="isEdit" class="top-toggle">
-      <input v-model="isTop" type="checkbox" />
-      <span>设为置顶文章（将在首页优先展示）</span>
-    </label>
-
-    <div class="editor-footer">
-      <button class="btn btn-coral" type="submit" :disabled="submitting">
-        {{ submitting ? '保存中…' : isEdit ? '保存修改' : '发表文章' }}
-      </button>
-      <router-link class="btn btn-outline" to="/my-articles">取消</router-link>
+        <section class="panel">
+          <div class="panel-title">
+            <i class="fas fa-circle-question"></i>
+            <span>Markdown 速查</span>
+          </div>
+          <div class="cheatsheet">
+            <div class="cheatsheet-row"><code># 标题</code><span>一级标题</span></div>
+            <div class="cheatsheet-row"><code>## 标题</code><span>二级标题</span></div>
+            <div class="cheatsheet-row"><code>**加粗**</code><span>加粗</span></div>
+            <div class="cheatsheet-row"><code>- 列表</code><span>无序列表</span></div>
+            <div class="cheatsheet-row"><code>&gt; 引用</code><span>引用块</span></div>
+            <div class="cheatsheet-row"><code>`代码`</code><span>行内代码</span></div>
+            <div class="cheatsheet-row"><code>![](url)</code><span>插入图片</span></div>
+            <div class="cheatsheet-row"><code>[文字](url)</code><span>插入链接</span></div>
+          </div>
+        </section>
+      </aside>
     </div>
   </form>
 </template>
 
 <style scoped>
-.editor {
-  max-width: 820px;
-}
-
-.title-input {
-  padding: 14px 0;
-  font-size: 26px;
-}
-
-.cover-editor {
-  margin-top: 8px;
-}
-
-.cover-preview {
-  width: 260px;
-}
-
-.cover-preview img {
-  width: 260px;
-  height: 150px;
-  display: block;
-  object-fit: cover;
-  border: 1px solid var(--line);
-}
-
-.cover-preview .text-button {
-  margin-top: 8px;
-}
-
-.cover-placeholder {
-  width: 260px;
-  height: 150px;
+.editor-grid {
   display: grid;
-  place-items: center;
-  border: 1px dashed var(--line);
-  color: var(--muted);
-  font-size: 12px;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 20px;
+  align-items: start;
 }
 
-.cover-actions {
+.panel {
+  padding: 18px 22px 20px;
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  box-shadow: var(--card-box-shadow);
+}
+
+.panel + .panel {
+  margin-top: 20px;
+}
+
+.panel-title {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-top: 12px;
+  gap: 7px;
+  margin-bottom: 12px;
+  color: var(--text-highlight-color);
+  font-size: 0.95em;
+  font-weight: 500;
 }
 
-.cover-hint {
+.panel-title i {
+  color: var(--btn-bg);
+  font-size: 0.95em;
+}
+
+.panel-title em {
+  margin-left: 4px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 0.85em;
+  font-style: normal;
+  font-weight: 400;
 }
 
-.cover-url {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-top: 10px;
-  max-width: 520px;
+/* —— 标题与摘要：无边框输入，像一张纸的抬头 —— */
+.title-input {
+  width: 100%;
+  padding: 2px 0 12px;
+  border: 0;
+  border-bottom: 1px dashed var(--light-grey);
+  outline: 0;
+  background: transparent;
+  color: var(--text-highlight-color);
+  font-size: 1.75em;
+  font-weight: 500;
+  line-height: 1.5;
+  transition: border-color 0.3s;
 }
 
-.cover-url .text-button {
-  flex-shrink: 0;
-  white-space: nowrap;
+.title-input::placeholder {
+  color: #c3c8cf;
 }
 
-.content-head {
+.title-input:focus {
+  border-bottom-color: var(--btn-bg);
+}
+
+.summary-input {
+  width: 100%;
+  min-height: 52px;
+  margin-top: 14px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--font-color);
+  font-size: 0.95em;
+  line-height: 1.9;
+  resize: vertical;
+}
+
+.summary-input::placeholder {
+  color: #c3c8cf;
+}
+
+/* —— 正文 —— */
+.panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 22px;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.panel-head .panel-title {
+  margin-bottom: 0;
 }
 
 .editor-tabs {
-  display: flex;
-  border: 1px solid var(--line);
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 20px;
+  background: var(--sidebar-bg);
 }
 
 .tab {
-  padding: 7px 14px;
+  padding: 3px 16px;
+  border-radius: 18px;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 0.88em;
+  line-height: 1.9;
+  transition: all 0.3s;
+}
+
+.tab:hover {
+  color: var(--btn-bg);
 }
 
 .tab.active {
-  background: var(--ink);
+  background: var(--btn-bg);
   color: #fff;
+  box-shadow: 0 2px 4px rgba(73, 177, 245, 0.25);
 }
 
 .content-area {
-  margin-top: 10px;
+  width: 100%;
+  height: 620px;
+  padding: 14px 16px;
+  border: 1px solid var(--light-grey);
+  border-radius: var(--radius);
+  outline: 0;
+  background: #fbfcfd;
+  color: var(--font-color);
+  font-family: consolas, Menlo, 'PingFang SC', 'Microsoft YaHei', sans-serif;
   font-size: 13px;
-  line-height: 1.8;
+  line-height: 1.95;
+  resize: vertical;
+  transition: border-color 0.3s, box-shadow 0.3s;
 }
 
-.preview-pane {
-  margin-top: 10px;
-  min-height: 300px;
-  padding: 22px 24px;
-  border: 1px solid var(--line);
-  background: var(--surface);
+.content-area:focus {
+  border-color: var(--btn-bg);
+  box-shadow: 0 0 6px rgba(73, 177, 245, 0.3);
 }
 
-/* 分屏模式：左源码右实时预览 */
+.content-area::placeholder {
+  color: #b9c0c9;
+}
+
 .split-pane {
   display: flex;
-  gap: 14px;
   align-items: stretch;
-  margin-top: 10px;
+  gap: 14px;
 }
 
 .split-editor,
 .split-preview {
   flex: 1;
   min-width: 0;
-  height: 560px;
-  margin-top: 0;
+  height: 620px;
 }
 
 .split-editor {
@@ -429,47 +571,221 @@ onMounted(loadArticle)
 }
 
 .split-preview {
+  padding: 16px 20px;
   overflow-y: auto;
+  border: 1px solid var(--light-grey);
+  border-radius: var(--radius);
+  background: #fff;
 }
 
-.top-toggle {
+.preview-pane {
+  min-height: 620px;
+  padding: 20px 24px;
+  border: 1px solid var(--light-grey);
+  border-radius: var(--radius);
+  background: #fff;
+}
+
+.editor-status {
   display: flex;
   align-items: center;
-  gap: 9px;
-  margin-top: 20px;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.82em;
+}
+
+.status-tip i {
+  margin-right: 4px;
+  color: var(--btn-bg);
+}
+
+.status-count {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* —— 侧栏 —— */
+.editor-side {
+  position: sticky;
+  top: 80px;
+}
+
+.cover-box {
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  border: 1px dashed var(--light-grey);
+  border-radius: var(--radius);
+  background: var(--sidebar-bg);
+}
+
+.cover-box.has-cover {
+  border-style: solid;
+}
+
+.cover-box img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cover-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  color: var(--muted);
+  font-size: 0.86em;
+  cursor: pointer;
+  transition: color 0.3s;
+}
+
+.cover-empty i {
+  font-size: 1.6em;
+  color: #c3c8cf;
+}
+
+.cover-empty:hover,
+.cover-empty:hover i {
+  color: var(--btn-bg);
+}
+
+.cover-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.cover-url {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.cover-url .field-input {
+  padding: 5px 12px;
+  font-size: 0.88em;
+}
+
+.cover-url .text-button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* —— Markdown 速查 —— */
+.cheatsheet {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cheatsheet-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--font-color);
+  font-size: 0.86em;
+}
+
+.cheatsheet-row code {
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: rgba(73, 177, 245, 0.1);
+  color: #e56c4a;
+  font-family: consolas, Menlo, monospace;
+  font-size: 0.92em;
+}
+
+.cheatsheet-row span {
+  color: var(--muted);
+}
+
+.cover-hint {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 0.8em;
+  line-height: 1.7;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 10px 0;
+  color: var(--font-color);
+  font-size: 0.9em;
   cursor: pointer;
 }
 
-.top-toggle input {
-  accent-color: var(--coral);
+.toggle-row input {
+  margin: 0;
+  accent-color: var(--btn-bg);
 }
 
-.editor-footer {
+.toggle-row em {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.82em;
+  font-style: normal;
+}
+
+.publish-actions {
   display: flex;
-  gap: 10px;
-  margin-top: 28px;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
 }
 
-@media (max-width: 600px) {
-  .title-input {
-    font-size: 21px;
+.publish-actions .btn {
+  padding: 8px 16px;
+}
+
+@media screen and (max-width: 1080px) {
+  .editor-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .cover-url {
-    flex-direction: row;
-    align-items: center;
+  .editor-side {
+    position: static;
+  }
+
+  .content-area,
+  .split-editor,
+  .split-preview,
+  .preview-pane {
+    height: 460px;
+    min-height: 0;
+  }
+
+  .preview-pane {
+    min-height: 320px;
+  }
+}
+
+@media screen and (max-width: 600px) {
+  .title-input {
+    font-size: 1.35em;
+  }
+
+  .panel {
+    padding: 14px 16px 16px;
   }
 
   .split-pane {
     flex-direction: column;
-    gap: 10px;
   }
 
+  .content-area,
   .split-editor,
   .split-preview {
-    height: 320px;
+    height: 340px;
   }
 }
 </style>

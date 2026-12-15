@@ -218,7 +218,7 @@ onBeforeRouteUpdate((to) => {
   overflow: hidden;
   background: var(--ink);
   color: #fff;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: 40px;
 }
 
@@ -234,7 +234,7 @@ onBeforeRouteUpdate((to) => {
 
 .user-intro h1 {
   margin: 12px 0 8px;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: clamp(30px, 4vw, 46px);
   font-weight: 500;
   letter-spacing: -0.02em;

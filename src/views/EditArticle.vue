@@ -26,26 +26,25 @@ function onSuccess(id: number) {
 
 <style scoped>
 .editor-page {
-  padding: 48px 0 80px;
+  padding: 36px 0 64px;
 }
 
 .editor-header {
-  margin-bottom: 30px;
+  margin-bottom: 22px;
 }
 
 .editor-header h1 {
-  margin: 16px 0 10px;
-  font-family: 'Playfair Display', Georgia, serif;
-  font-size: clamp(32px, 4.4vw, 50px);
+  margin: 8px 0 4px;
+  color: var(--text-highlight-color);
+  font-size: 1.9em;
   font-weight: 500;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.01em;
 }
 
 .editor-header p {
-  max-width: 520px;
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: 0.9em;
+  line-height: 1.9;
 }
 </style>

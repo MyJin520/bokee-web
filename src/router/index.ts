@@ -8,16 +8,19 @@ const router = createRouter({
       path: '/',
       name: 'home',
       component: Home,
+      meta: { banner: true },
     },
     {
       path: '/articles',
       name: 'articles',
       component: () => import('@/views/Articles.vue'),
+      meta: { banner: true },
     },
     {
       path: '/article/:id',
       name: 'article-detail',
       component: () => import('@/views/ArticleDetail.vue'),
+      meta: { banner: true },
     },
     {
       path: '/login',
@@ -109,7 +112,7 @@ const router = createRouter({
   ],
   scrollBehavior(to, _from, savedPosition) {
     if (savedPosition) return savedPosition
-    if (to.hash) return { el: to.hash, behavior: 'smooth', top: 90 }
+    if (to.hash) return { el: to.hash, behavior: 'smooth', top: 70 }
     return { top: 0 }
   },
 })

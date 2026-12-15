@@ -32,7 +32,7 @@
 
 .not-found-page h1 {
   margin: 18px 0 10px;
-  font-family: 'Playfair Display', Georgia, serif;
+  font-family: inherit;
   font-size: 32px;
   font-weight: 500;
 }
